@@ -75,6 +75,8 @@ void bt_tray_state(uint64_t paused, uint64_t skip, const uint8_t *note, size_t l
 // The popup window is larger than its panel, to leave room for what grows out of the frame.
 // Moves it so that the panel is 0 centered on the screen, 1 centered under the pointer, 2 where it was.
 void bt_place(uint64_t mode, double left, double top, double right, double bottom);
+// Moves the popup along with the pointer, from where `first` found the two.
+void bt_drag(uint64_t first);
 // Fits the glass to the panel.
 void bt_inset_glass(double left, double top, double right, double bottom, double radius);
 

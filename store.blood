@@ -1,9 +1,19 @@
 /// The history on disk: `trails.db` for everything but images, which are PNG files beside it.
+/// Settings, groups and pins are also in `config.json`; see `shared.blood`.
 namespace trails
 
 const GROUPS: str = """
     ALTER TABLE clips ADD COLUMN grp INTEGER NOT NULL DEFAULT 0;
     CREATE TABLE groups(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+    """
+
+/// The number used to be read on another scale.
+const TINT: str = "DELETE FROM settings WHERE key = 'tint';"
+
+/// Letters run out before pins do, so a letter can't be what makes a pin.
+const PINNED: str = """
+    ALTER TABLE clips ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+    UPDATE clips SET pinned = 1 WHERE pin <> '';
     """
 
 const FIRST: str = """
@@ -38,6 +48,7 @@ struct ClipRow {
     last_at: i64
     copies: i64
     pin: str
+    pinned: i64
     hash: str
     grp: i64
 }
@@ -61,6 +72,8 @@ pub fn store_open() needs { sql.Db } fails { sql.Error } {
     let _ = sql.migrate([
         sql.Migration { version: 1, name: "first", up: FIRST }
         sql.Migration { version: 2, name: "groups", up: GROUPS }
+        sql.Migration { version: 3, name: "tint", up: TINT }
+        sql.Migration { version: 4, name: "pinned", up: PINNED }
     ])?
 }
 
@@ -106,14 +119,14 @@ fn add_rep(id: i64, slot: u64, data: Vec<u8>) needs { sql.Db } fails { sql.Error
 /// Every clip, newest first.
 pub fn store_list() -> Vec<Clip> needs { sql.Db } fails { sql.Error } {
     let rows = sql.query_as<ClipRow>(
-        "SELECT id, kind, title, substr(body, 1, ?) AS body, app_name, app_id, first_at, last_at, copies, pin, hash, grp FROM clips ORDER BY last_at DESC, id DESC",
+        "SELECT id, kind, title, substr(body, 1, ?) AS body, app_name, app_id, first_at, last_at, copies, pin, pinned, hash, grp FROM clips ORDER BY last_at DESC, id DESC",
         [sql.int(BODY_PREVIEW)],
     )?
     let out: Vec<Clip> = []
     for r in move rows {
         out.push(Clip {
             id: r.id, kind: kind_of_tag(r.kind), title: r.title, body: r.body, app_name: r.app_name, app_id: r.app_id
-            first_at: r.first_at, last_at: r.last_at, copies: r.copies, pin: r.pin, hash: r.hash, group: r.grp
+            first_at: r.first_at, last_at: r.last_at, copies: r.copies, pin: r.pin, pinned: r.pinned == 1, hash: r.hash, group: r.grp
         })
     }
     out
@@ -149,23 +162,25 @@ fn free_letter(wanted: str) -> str needs { sql.Db } fails { sql.Error } {
     ""
 }
 
-fn pin_of(id: i64) -> str needs { sql.Db } fails { sql.Error } {
-    sql.scalar_opt<str>("SELECT pin FROM clips WHERE id = ?", [sql.int(id)])? ?? ""
+fn is_pinned(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.scalar<i64>("SELECT count(*) FROM clips WHERE id = ? AND pinned = 1", [sql.int(id)])? == 1
 }
 
-/// Pins a clip into `group`, or unpins it. Returns the letter, empty when unpinned or when every
-/// letter is taken.
-pub fn store_toggle_pin(id: i64, group: i64) -> str needs { sql.Db } fails { sql.Error } {
-    let next = if pin_of(id)?.is_empty() { free_letter("")? } else { "" }
-    let _ = sql.exec("UPDATE clips SET pin = ?, grp = ? WHERE id = ?", [sql.text(next), sql.int(if next.is_empty() { 0 } else { group }), sql.int(id)])?
-    next
+/// Pins a clip into `group` and gives it `wanted` or another letter that is free, if there is one.
+fn pin(id: i64, group: i64, wanted: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("UPDATE clips SET pinned = 1, pin = ?, grp = ? WHERE id = ?", [sql.text(free_letter(wanted)?), sql.int(group), sql.int(id)])?
 }
 
-/// Puts a clip in `group`, pinning it first if need be. False when no letter is left to pin it with.
-pub fn store_put_in(id: i64, group: i64) -> bool needs { sql.Db } fails { sql.Error } {
-    if pin_of(id)?.is_empty() && store_toggle_pin(id, group)?.is_empty() { return false }
+/// Pins a clip into `group`, or unpins it.
+pub fn store_toggle_pin(id: i64, group: i64) needs { sql.Db } fails { sql.Error } {
+    if !is_pinned(id)? { return pin(id, group, "")? }
+    let _ = sql.exec("UPDATE clips SET pinned = 0, pin = '', grp = 0 WHERE id = ?", [sql.int(id)])?
+}
+
+/// Puts a clip in `group`, pinning it first if need be.
+pub fn store_put_in(id: i64, group: i64) needs { sql.Db } fails { sql.Error } {
+    if !is_pinned(id)? { return pin(id, group, "")? }
     let _ = sql.exec("UPDATE clips SET grp = ? WHERE id = ?", [sql.int(group), sql.int(id)])?
-    true
 }
 
 pub fn store_groups() -> Vec<Group> needs { sql.Db } fails { sql.Error } {
@@ -174,16 +189,25 @@ pub fn store_groups() -> Vec<Group> needs { sql.Db } fails { sql.Error } {
     out
 }
 
+/// Adds a group, or finds the one that has this name already. Returns its id.
 pub fn store_add_group(name: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    if group_named(name)? is .Some(id) { return id }
     let rows = sql.query_as<GroupRow>("INSERT INTO groups(name) VALUES(?) RETURNING id, name", [sql.text(name)])?
     rows[0].id
 }
 
-pub fn store_rename_group(id: i64, name: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql.exec("UPDATE groups SET name = ? WHERE id = ?", [sql.text(name), sql.int(id)])?
+fn group_named(name: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    sql.scalar_opt<i64>("SELECT id FROM groups WHERE name = ?", [sql.text(name)])?
 }
 
-/// Deletes a group. Its pins stay pinned and go back to being listed by kind.
+/// False when another group has this name; `config.json` tells groups apart by it.
+pub fn store_rename_group(id: i64, name: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if group_named(name)? is .Some(other) { return other == id }
+    let _ = sql.exec("UPDATE groups SET name = ? WHERE id = ?", [sql.text(name), sql.int(id)])?
+    true
+}
+
+/// Deletes a group. Its pins stay pinned.
 pub fn store_drop_group(id: i64) needs { sql.Db } fails { sql.Error } {
     let _ = sql.exec("UPDATE clips SET grp = 0 WHERE grp = ?", [sql.int(id)])?
     let _ = sql.exec("DELETE FROM groups WHERE id = ?", [sql.int(id)])?
@@ -201,9 +225,7 @@ pub fn store_import(dir: str, c: Capture, p: Past) -> bool needs { sql.Db, std.s
         "UPDATE clips SET first_at = min(first_at, ?), last_at = max(last_at, ?), copies = max(copies, ?) WHERE id = ?",
         [sql.int(p.first_at), sql.int(p.last_at), sql.int(p.copies), sql.int(id)],
     )?
-    if !p.pin.is_empty() && pin_of(id)?.is_empty() {
-        let _ = sql.exec("UPDATE clips SET pin = ? WHERE id = ?", [sql.text(free_letter(std.text.ascii_upper_str(p.pin))?), sql.int(id)])?
-    }
+    if !p.pin.is_empty() && !is_pinned(id)? { pin(id, 0, std.text.ascii_upper_str(p.pin))? }
     before == 0
 }
 
@@ -213,14 +235,14 @@ pub fn store_remove(dir: str, id: i64) needs { sql.Db, std.sys.Fs } fails { sql.
 
 /// Empties the history. Pinned clips stay unless `pinned` is set.
 pub fn store_clear(dir: str, pinned: bool) needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
-    let rows = sql.query_as<GoneRow>("SELECT id, kind, hash FROM clips WHERE pin = '' OR ? = 1", [sql.int(if pinned { 1 } else { 0 })])?
+    let rows = sql.query_as<GoneRow>("SELECT id, kind, hash FROM clips WHERE pinned = 0 OR ? = 1", [sql.int(if pinned { 1 } else { 0 })])?
     drop_rows(dir, rows)?
 }
 
 /// Drops the oldest unpinned clips beyond `keep`.
 pub fn store_trim(dir: str, keep: u64) needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
     let rows = sql.query_as<GoneRow>(
-        "SELECT id, kind, hash FROM clips WHERE pin = '' ORDER BY last_at DESC, id DESC LIMIT -1 OFFSET ?",
+        "SELECT id, kind, hash FROM clips WHERE pinned = 0 ORDER BY last_at DESC, id DESC LIMIT -1 OFFSET ?",
         [sql.int(keep.to_i64())],
     )?
     drop_rows(dir, rows)?

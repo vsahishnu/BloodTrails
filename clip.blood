@@ -1,7 +1,7 @@
 namespace trails
 
 /// What a copied thing is. The order is the order of the sections in the popup.
-@derive(Copy, Eq, Show)
+@derive(std.Json, Copy, Eq, Show)
 pub enum Kind { Text, Link, Code, Image, File, Color }
 
 pub const KINDS: [Kind; 6] = [.Text, .Link, .Code, .Image, .File, .Color]
@@ -60,10 +60,11 @@ pub struct Clip {
     pub first_at: i64
     pub last_at: i64
     pub copies: i64
-    /// The letter that recalls a pinned clip, or empty when it isn't pinned.
+    pub pinned: bool = false
+    /// The letter that recalls a pinned clip. There are fewer letters than there can be pins, so it may be empty.
     pub pin: str
     pub hash: str
-    /// The group a pin was put in, or 0 to list it by its kind.
+    /// The group a pin was put in, or 0.
     pub group: i64 = 0
 }
 
@@ -73,7 +74,7 @@ pub struct Group { pub id: i64, pub name: str }
 pub const BODY_PREVIEW: i64 = 4096
 const TITLE_CHARS: u64 = 160
 
-pub fn Clip.is_pinned(c: Clip) -> bool { !c.pin.is_empty() }
+pub fn Clip.is_pinned(c: Clip) -> bool { c.pinned }
 
 /// What was read from the clipboard, before it is stored.
 pub struct Capture {

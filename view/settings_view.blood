@@ -18,7 +18,7 @@ fn draw_page(s: State, mut v: ui.View<Msg>) {
     let title = ink(mut v, INK, 20.0, F_HEAD)
     v.row("head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
         symbol(mut v, "i", "drop.fill", 20.0, RED)
-        v.text("t", if s.settings.welcomed { "Settings" } else { "Welcome to BloodTrails" }, title)
+        v.text("t", if s.settings.welcomed is .Some(_) { "Settings" } else { "Welcome to BloodTrails" }, title)
     }
     v.row("tabs", ui.Box { gap: 6.0 }) { mut v =>
         for (t, name) in TABS { pill(mut v, name, name, s.tab == t, .Tab(t)) }
@@ -141,7 +141,7 @@ fn heard(e: ui.InputEvent) -> ui.Reply<Msg> {
 
 fn storage(s: State, mut v: ui.View<Msg>) {
     let card = card_style(mut v)
-    let pins = s.pin_count()
+    let pins = s.held(.Pins)
     v.col("size", ui.Box { style: card }) { mut v =>
         v.row("keep", row_box()) { mut v =>
             label(mut v, "Keep at most", "Older clips go first. Pins always stay.")
@@ -177,7 +177,7 @@ fn appearance(s: State, mut v: ui.View<Msg>) {
         }
         rule_h(mut v, "r0", true)
         v.row("tint", row_box()) { mut v =>
-            label(mut v, "Glass darkness", "Lower shows more of what is behind")
+            label(mut v, "Black tint", "0% is clear glass, 100% is solid black")
             stepper(mut v, "${s.settings.tint}%", .Tint(-5), .Tint(5))
         }
         rule_h(mut v, "r1", true)

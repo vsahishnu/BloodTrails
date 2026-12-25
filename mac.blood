@@ -28,6 +28,7 @@ pub extern service Mac {
     fn tray_next() -> i32 = "bt_tray_next"
     fn tray_state(paused: u64, skip: u64, note: [u8]) = "bt_tray_state"
     fn place(mode: u64, left: f64, top: f64, right: f64, bottom: f64) = "bt_place"
+    fn drag(first: u64) = "bt_drag"
     fn inset_glass(left: f64, top: f64, right: f64, bottom: f64, radius: f64) = "bt_inset_glass"
     fn maccy_open(path: [u8]) -> i64 = "bt_maccy_open"
     fn maccy_next() -> i32 = "bt_maccy_next"

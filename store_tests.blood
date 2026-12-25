@@ -60,7 +60,7 @@ test "trimming drops the oldest and never a pin" {
         store_open()?
         let first = store_add("d", said("a"), 1)?
         for (at, t) in [(2i64, "b"), (3i64, "c"), (4i64, "d")] { let _ = store_add("d", said(t), at)? }
-        assert store_toggle_pin(first, 0)? == "A"
+        store_toggle_pin(first, 0)?
         store_trim("d", 2)?
         assert titles(store_list()?) == "d c a "
         store_clear("d", false)?
@@ -70,16 +70,26 @@ test "trimming drops the oldest and never a pin" {
     }
 }
 
-test "pin letters are unique, freed again, and never P" {
+fn letter(id: i64) -> str needs { sql.Db } fails { sql.Error } {
+    for c in store_list()? { if c.id == id { return c.pin.clone() } }
+    ""
+}
+
+test "pin letters are unique, freed again, and never P, and pins go on without them" {
     provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.MemFs } {
         store_open()?
         let ids: Vec<i64> = []
         for i in 0..26u64 { ids.push(store_add("d", said("t${i}"), i.to_i64())?) }
         let seen = ""
-        for id in ids { seen.push(store_toggle_pin(id, 0)?) }
+        for id in ids { store_toggle_pin(id, 0)?; seen.push(letter(id)?) }
         assert seen == "ABCDEFGHIJKLMNOQRSTUVWXYZ"
-        assert store_toggle_pin(ids[2], 0)? == ""
-        assert store_toggle_pin(ids[25], 0)? == "C"
+        for c in store_list()? { assert c.is_pinned() }
+        for id in [ids[2], ids[25], ids[25]] { store_toggle_pin(id, 0)? }
+        assert letter(ids[25])? == "C" && letter(ids[2])? == ""
+        // The file keeps a pin that has no letter.
+        store_toggle_pin(ids[2], 0)?
+        shared_adopt("d", shared_text()?)?
+        for c in store_list()? { assert c.is_pinned() && c.pin.is_empty() == (c.id == ids[2]) }
     }
 }
 
@@ -88,16 +98,19 @@ test "groups hold pins and give them back" {
         store_open()?
         let id = store_add("d", said("a"), 1)?
         let g = store_add_group("Work")?
-        assert store_put_in(id, g)?
+        store_put_in(id, g)?
         let c = store_list()?
         assert c[0].pin == "A" && c[0].group == g
-        store_rename_group(g, "Home")?
+        assert store_rename_group(g, "Home")? && store_add_group("Home")? == g
+        assert !store_rename_group(store_add_group("Other")?, "Home")?
+        store_drop_group(g + 1)?
         assert store_groups()?[0].name == "Home"
         store_drop_group(g)?
         let after = store_list()?
         assert store_groups()?.is_empty() && after[0].pin == "A" && after[0].group == 0
-        assert store_put_in(id, 9)? && store_toggle_pin(id, 9)? == ""
-        assert store_list()?[0].group == 0
+        store_put_in(id, 9)?
+        store_toggle_pin(id, 9)?
+        assert store_list()?[0].group == 0 && !store_list()?[0].is_pinned()
     }
 }
 
@@ -105,7 +118,7 @@ test "an import keeps its dates, merges what is here and finds free letters" {
     provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.MemFs } {
         store_open()?
         let mine = store_add("d", said("mine"), 100)?
-        assert store_toggle_pin(mine, 0)? == "A"
+        store_toggle_pin(mine, 0)?
         assert store_import("d", said("old"), Past { first_at: 5, last_at: 50, copies: 4, pin: "b" })?
         assert store_import("d", said("taken"), Past { first_at: 5, last_at: 40, copies: 1, pin: "a" })?
         assert store_import("d", said("symbol"), Past { first_at: 5, last_at: 30, copies: 1, pin: "]" })?
@@ -122,7 +135,7 @@ test "a history from the first version opens with its pins" {
         let _ = sql.migrate([sql.Migration { version: 1, name: "first", up: FIRST }])?
         sql.exec_script("INSERT INTO clips(kind,title,body,app_name,app_id,first_at,last_at,copies,pin,hash) VALUES(0,'a','a','','',1,1,1,'A','h')")?
         store_open()?
-        assert store_list()?[0].pin == "A" && store_list()?[0].group == 0
+        assert store_list()?[0].pin == "A" && store_list()?[0].is_pinned() && store_list()?[0].group == 0
     }
 }
 

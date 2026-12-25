@@ -3,7 +3,7 @@ namespace trails
 const NOON: i64 = 20_000 * 86400 + 43200
 
 fn made(id: i64, kind: Kind, title: str, age: i64, pin: str) -> Clip {
-    Clip { id, kind, title: title.clone(), body: title.clone(), app_name: "", app_id: "", first_at: 0, last_at: NOON - age, copies: 1, pin: pin.clone(), hash: "h$id" }
+    Clip { id, kind, title: title.clone(), body: title.clone(), app_name: "", app_id: "", first_at: 0, last_at: NOON - age, copies: 1, pinned: !pin.is_empty(), pin: pin.clone(), hash: "h$id" }
 }
 
 fn opened() -> State {
@@ -79,58 +79,72 @@ test "searching starts from the best match and Escape steps back out" {
     assert !s.open
 }
 
-test "Tab walks the panes and arrows work in each" {
+fn ids(s: State) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in s.found { out.push(s.clips[i].id) }
+    out
+}
+
+test "the arrows reach the types and Option steps through them from anywhere" {
     let s = opened()
-    send(mut s, .NextPane { back: false })
-    assert s.pane is .Pins
-    send(mut s, .Enter { alt: false, plain: false })
-    // Pinned text comes before pinned links.
-    assert asked(mut s) == [.Use { id: 4, how: .Copy }]
-    send(mut s, .Move { dx: 0, dy: 1 })
-    send(mut s, .TogglePin)
-    assert asked(mut s) == [.Pin { id: 2, group: 0 }]
-    send(mut s, .NextPane { back: false })
-    assert s.pane is .Sections
+    send(mut s, .Focus(.Sections))
     send(mut s, .Move { dx: 0, dy: 2 })
     assert s.section == .Some(.Link) && s.found == [1]
+    send(mut s, .StepKind(-1))
+    assert s.section == .Some(.Text) && s.found.len() == 2
+    send(mut s, .StepKind(-9))
+    send(mut s, .Focus(.List))
+    send(mut s, .Grid)
+    send(mut s, .Move { dx: 1, dy: 0 })
+    send(mut s, .Move { dx: -1, dy: 0 })
+    assert s.pane is .List && s.sel == 0
+    send(mut s, .Move { dx: -1, dy: 0 })
+    assert s.pane is .Sections
 }
 
-test "the first tab shows a few pins of every group" {
+test "a tab shows its pins in the main pane, where types and search narrow them down" {
     let s = opened()
     s.groups = [Group { id: 7, name: "Work" }, Group { id: 8, name: "Empty" }]
-    let more: Vec<Clip> = []
-    for i in 0..5u64 { more.push(made(20 + i.to_i64(), .Text, "w${i}", 10, "${i}")) }
-    for i in 0..5u64 { more[i].group = 7 }
-    for c in s.clips { more.push(c.clone()) }
-    s.set_clips(move more)
-    let labels = ""
-    for shelf in s.shelves() { labels.push("${shelf.label}:${shelf.items.len()} ") }
-    assert labels == "Work:5 Empty:0 Text:1 Links:1 Colors:1 "
-    assert s.open_pins().len() == 3 + 0 + 1 + 1 + 1
-    send(mut s, .PinTab(.Group(7)))
-    assert s.open_pins().len() == 5
-    send(mut s, .PinTab(.Of(.Link)))
-    assert s.open_pins().len() == 1
+    let clips = s.clips.clone()
+    clips[3].group = 7
+    s.set_clips(move clips)
+    send(mut s, .Show(.Pins))
+    // The groups come first, then what is in none.
+    assert ids(s) == [4, 2, 5] && s.rows == [.Head(.Group(7)), .Item(0), .Head(.Group(0)), .Item(1), .Item(2)]
+    assert s.count(.None) == 3 && s.count(.Some(.Link)) == 1
+    send(mut s, .Query("b.co"))
+    assert ids(s) == [2]
+    send(mut s, .Query(""))
+    send(mut s, .ShelfStep(1))
+    assert s.shelf == .Group(7) && ids(s) == [4]
+    send(mut s, .Enter { alt: false, plain: false })
+    assert asked(mut s) == [.Use { id: 4, how: .Copy }]
+    send(mut s, .ShelfStep(1))
+    assert s.found.is_empty()
+    send(mut s, .ShelfStep(1))
+    assert s.shelf is .Trail && s.found.len() == 5
 }
 
-test "arrows step through the pin tabs and back to the history" {
+test "many groups wrap over more lines and leave the list less room" {
     let s = opened()
-    send(mut s, .NextPane { back: false })
-    send(mut s, .TabStep(1))
-    assert s.pin_tab == .Of(.Text)
-    send(mut s, .TabStep(-1))
-    assert s.pin_tab is .All && s.pane is .Pins
-    send(mut s, .TabStep(-1))
-    assert s.pane is .List
+    let before = s.list_h()
+    for i in 0..12i64 { s.groups.push(Group { id: i + 1, name: "Group number $i" }) }
+    let rows = s.pills()
+    assert rows.len() > 1 && s.list_h() < before
+    for row in rows {
+        let w: f32 = 0.0
+        for p in row { w += p.w + 6.0 }
+        assert w < POPUP_W - AIM_W
+    }
 }
 
-test "a clip is put in a group, by kind again, or in a new one" {
+test "a clip is put in a group, in none, or in a new one" {
     let s = opened()
     s.groups = [Group { id: 7, name: "Work" }]
     send(mut s, .Regroup)
     send(mut s, .Move { dx: 0, dy: 1 })
     send(mut s, .Enter { alt: false, plain: false })
-    assert asked(mut s) == [.PutIn { id: 1, group: 7 }] && s.moving is .None && s.sel == 0
+    assert asked(mut s) == [.PutIn { id: 1, group: 7 }] && s.ask is .None && s.sel == 0
     send(mut s, .Regroup)
     send(mut s, .PutIn(0))
     assert asked(mut s) == [.PutIn { id: 1, group: 0 }]
@@ -145,22 +159,91 @@ test "Escape leaves the picker and the name before it closes the popup" {
     let s = opened()
     send(mut s, .Regroup)
     send(mut s, .Escape)
-    assert s.open && s.moving is .None
+    assert s.open && s.ask is .None
     send(mut s, .NewGroup { clip: .None })
     send(mut s, .GroupName("x"))
     send(mut s, .Escape)
     assert s.open && s.naming is .None && asked(mut s).is_empty()
 }
 
-test "pinning while a group is open puts the clip there" {
+test "the first pin asks where it goes and the next ones follow it" {
     let s = opened()
     s.groups = [Group { id: 7, name: "Work" }]
-    send(mut s, .PinTab(.Group(7)))
-    send(mut s, .TogglePin)
+    send(mut s, .PinClip(3))
+    assert s.ask == .Some(.Clip(3)) && asked(mut s).is_empty()
+    send(mut s, .Move { dx: 0, dy: 1 })
+    send(mut s, .Enter { alt: false, plain: false })
+    assert asked(mut s) == [.PutIn { id: 3, group: 7 }] && s.ask is .None
+    send(mut s, .PinClip(1))
     assert asked(mut s) == [.Pin { id: 1, group: 7 }]
+    // Asking again is the last line of the list, after "New group".
+    send(mut s, .Aim)
+    assert s.ask_sel == 1
+    send(mut s, .PutIn(3))
+    assert s.target is .None && asked(mut s).is_empty()
+    // Twice takes it back, and a clip that is pinned is unpinned without a question.
+    send(mut s, .TogglePin)
+    send(mut s, .TogglePin)
+    assert s.ask is .None && asked(mut s).is_empty()
+    send(mut s, .PinClip(4))
+    assert asked(mut s) == [.Pin { id: 4, group: 0 }]
+}
+
+test "where pins go can be chosen ahead, and is forgotten with its group or the popup" {
+    let s = opened()
+    s.groups = [Group { id: 7, name: "Work" }]
+    send(mut s, .Aim)
+    send(mut s, .Move { dx: 0, dy: 1 })
+    send(mut s, .Enter { alt: false, plain: false })
+    assert s.target == .Some(7) && asked(mut s).is_empty()
+    send(mut s, .Show(.Group(7)))
     s.groups = []
     s.set_clips(s.clips.clone())
-    assert s.pin_tab is .All
+    assert s.target is .None && s.shelf is .Trail
+    s.target = .Some(0)
+    send(mut s, .Opened)
+    assert s.target is .None
+}
+
+test "pinning far down a search leaves the list where it is" {
+    let s = opened()
+    let many: Vec<Clip> = []
+    for i in 0..80u64 { many.push(made(i.to_i64() + 1, .Text, "note ${i}", 100 + i.to_i64(), "")) }
+    s.set_clips(many.clone())
+    send(mut s, .Query("note"))
+    send(mut s, .Scroll(1500.0))
+    send(mut s, .Hover(30))
+    let at = s.list.offset()
+    many[30].pinned = true
+    s.set_clips(move many)
+    assert at > 0 && s.list.offset() == at && s.sel == 0 && s.hover == .Some(30)
+}
+
+test "the empty parts of the panel are for dragging" {
+    let s = opened()
+    let w = ui.Scene.open<Msg>(1024, WIN_W, WIN_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_popup)
+    let y = TOP + BAR_H / 2.0
+    w.input_with(mut s, .Down { x: 700.0, y }, draw_popup, relay)
+    w.input_with(mut s, .Move { x: 740.0, y }, draw_popup, relay)
+    w.input_with(mut s, .Up { x: 740.0, y }, draw_popup, relay)
+    w.input_with(mut s, .Move { x: 760.0, y }, draw_popup, relay)
+    assert asked(mut s) == [.Drag(true), .Drag(false)] && !s.dragging && s.open
+}
+
+test "a click beside the list of groups closes only that" {
+    let s = opened()
+    send(mut s, .Aim)
+    let w = ui.Scene.open<Msg>(1024, WIN_W, WIN_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_popup)
+    let x = LEFT + POPUP_W - 60.0
+    w.input_with(mut s, .Down { x, y: TOP + s.ask_y() + 14.0 }, draw_popup, relay)
+    w.input_with(mut s, .Up { x, y: TOP + s.ask_y() + 14.0 }, draw_popup, relay)
+    assert s.ask is .Some(.Target)
+    w.input_with(mut s, .Down { x: 400.0, y: 300.0 }, draw_popup, relay)
+    assert s.ask is .None && s.open && asked(mut s).is_empty()
 }
 
 test "digits and pin letters pick without moving" {
@@ -178,8 +261,8 @@ test "the pin button pins its own clip, not the selected one, and doesn't use it
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_popup)
     // The second row: under the heading and the first row, left of its shortcut.
-    let x = LEFT + 148.0 + 1.0 + 606.0 - 6.0 - 9.0 - 22.0 - 11.0 - 12.0
-    let y = TOP + BAR_H + 1.0 + 6.0 + HEAD_H + ITEM_H + 24.0
+    let x = LEFT + POPUP_W - 6.0 - 9.0 - 22.0 - 11.0 - 12.0
+    let y = TOP + s.head_h() + 1.0 + 6.0 + HEAD_H + ITEM_H + 24.0
     // It appears with the pointer on its row, and goes with it.
     w.input_with(mut s, .Move { x: 400.0, y }, draw_popup, relay)
     assert s.hover == .Some(1)
@@ -257,7 +340,7 @@ test "the wheel scrolls a long trail and the arrows bring the selection back" {
 test "an empty history is safe to use" {
     let s = State.new()
     send(mut s, .Opened)
-    for m in [Msg.Move { dx: 0, dy: 1 }, .Enter { alt: false, plain: false }, .TogglePin, .Delete, .Preview, .Scroll(40.0), .NextPane { back: false }, .Grid] { send(mut s, m.clone()) }
+    for m in [Msg.Move { dx: 0, dy: 1 }, .Enter { alt: false, plain: false }, .TogglePin, .Delete, .Preview, .Scroll(40.0), .ShelfStep(1), .Aim, .Escape, .Grid] { send(mut s, m.clone()) }
     assert asked(mut s) == [.SaveSettings]
 }
 
@@ -318,11 +401,12 @@ test "keys reach the list while the search field has focus" {
     press(mut s, .Space, ui.Mods {})
     assert asked(mut s) == [.Load(2)]
     press(mut s, .Tab, ui.Mods {})
-    assert s.pane is .Pins
+    assert s.shelf is .Pins && ids(s) == [2, 4, 5]
+    send(mut s, .Move { dx: 0, dy: 1 })
     press(mut s, .Hotkey { id: HOT_PIN }, ui.Mods {})
     assert asked(mut s) == [.Pin { id: 4, group: 0 }]
     press(mut s, .Char { ch: 'k' }, ui.Mods { cmd: true })
-    assert s.moving == .Some(4)
+    assert s.ask == .Some(.Clip(4))
     press(mut s, .Escape, ui.Mods {})
     press(mut s, .Escape, ui.Mods {})
     assert !s.open

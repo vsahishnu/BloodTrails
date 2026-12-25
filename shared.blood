@@ -1,0 +1,162 @@
+/// `config.json`: the settings, groups and pins, in a text file that can be kept in Git. The database
+/// stays what the app works from; this file mirrors it, and an edit or a `git pull` is read back.
+namespace trails
+
+@derive(std.Json, Eq, Show)
+pub struct SharedPin {
+    /// The letter that recalls it, or empty when there was none left.
+    pub key: str = ""
+    pub kind: Kind = .Text
+    /// The name of its group, or empty.
+    pub group: str = ""
+    /// Unix seconds.
+    pub added: i64 = 0
+    @std.Json(omit_empty)
+    pub text: str = ""
+    /// A picture's title, and its file in `pins/` without the ending.
+    @std.Json(omit_empty)
+    pub title: str = ""
+    @std.Json(omit_empty)
+    pub image: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Shared {
+    pub settings: Settings = Settings {}
+    pub groups: Vec<str> = []
+    pub pins: Vec<SharedPin> = []
+}
+
+@derive(sql.Row)
+struct PinRow { kind: i64, title: str, body: str, first_at: i64, pin: str, hash: str, grp: str }
+
+pub fn shared_path(dir: str) -> str { "$dir/config.json" }
+
+fn pin_image(dir: str, hash: str) -> str { "$dir/pins/$hash.png" }
+
+/// Names a version of the file.
+fn mark(text: str) -> str { Capture { kind: .Text, title: "", body: text.clone() }.hash() }
+
+/// Whether the file is as the app last left it, which means the database is at least as new.
+pub fn shared_is_ours(text: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let old = sql.scalar_opt<str>("SELECT value FROM settings WHERE key = 'shared_mark'", [])? ?? ""
+    old == mark(text)
+}
+
+pub fn shared_remember(text: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("INSERT INTO settings(key, value) VALUES('shared_mark', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [sql.text(mark(text))])?
+}
+
+/// The text of the file for what is in the database now. Nothing in it changes with mere use, so
+/// Git sees a change only when there is one.
+pub fn shared_text() -> str needs { sql.Db } fails { sql.Error, std.json.Bad } {
+    let out = Shared { settings: store_settings()? }
+    out.settings.welcomed = .None
+    for g in store_groups()? { out.groups.push(g.name.clone()) }
+    let rows = sql.query_as<PinRow>(
+        "SELECT kind, title, body, first_at, pin, hash, coalesce((SELECT name FROM groups WHERE groups.id = clips.grp), '') AS grp FROM clips WHERE pinned = 1 ORDER BY pin = '', pin, first_at, hash",
+        [],
+    )?
+    for r in move rows {
+        let kind = kind_of_tag(r.kind)
+        let picture = kind is .Image
+        out.pins.push(SharedPin {
+            key: r.pin, kind, group: r.grp, added: r.first_at, text: r.body
+            title: if picture { r.title } else { "" }, image: if picture { r.hash } else { "" }
+        })
+    }
+    let text = std.json.format_pretty(std.json.encode(out))?
+    if !text.ends_with("\n") { text.push("\n") }
+    text
+}
+
+/// Keeps a copy of each pinned picture beside the file, and only of those.
+pub fn shared_images(dir: str) needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    let want: Vec<str> = []
+    for c in store_list()? { if c.is_pinned() && c.kind is .Image { want.push("${c.hash}.png") } }
+    let folder = "$dir/pins"
+    if !std.sys.Fs.exists(folder)? {
+        if want.is_empty() { return }
+        std.sys.Fs.make_dir_all(folder)?
+    }
+    for name in want {
+        if !std.sys.Fs.exists("$folder/$name")? && std.sys.Fs.exists("$dir/images/$name")? {
+            std.sys.Fs.write("$folder/$name", std.sys.Fs.read("$dir/images/$name")?)?
+        }
+    }
+    for e in std.sys.Fs.list(folder)? {
+        if e.name.ends_with(".png") && !want.contains(e.name) { std.sys.Fs.remove("$folder/${e.name}")? }
+    }
+}
+
+/// A pin as it would have been copied.
+fn SharedPin.capture(p: SharedPin) -> Capture {
+    let title = match p.kind { .Image => p.title.clone(), .File => files_title(p.text), _ => one_line(p.text) }
+    Capture { kind: p.kind, title, body: p.text.clone() }
+}
+
+/// A picture's name becomes part of a path, so nothing but letters and digits may be in it.
+fn plain_name(name: str) -> bool {
+    for ch in name.chars() {
+        if !(ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9') { return false }
+    }
+    !name.is_empty()
+}
+
+/// The clip of a pin, added to the history if it isn't there.
+fn clip_of(dir: str, p: SharedPin) -> i64 needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    let c = p.capture()
+    let hash = if p.kind is .Image { p.image.clone() } else { c.hash() }
+    if p.kind is .Image && !std.sys.Fs.exists(image_path(dir, hash))? && std.sys.Fs.exists(pin_image(dir, hash))? {
+        std.sys.Fs.write(image_path(dir, hash), std.sys.Fs.read(pin_image(dir, hash))?)?
+    }
+    if sql.scalar_opt<i64>("SELECT id FROM clips WHERE hash = ?", [sql.text(hash)])? is .Some(id) { return id }
+    sql.scalar<i64>(
+        "INSERT INTO clips(kind, title, body, app_name, app_id, first_at, last_at, copies, pin, hash) VALUES(?, ?, ?, '', '', ?, ?, 1, '', ?) RETURNING id",
+        [sql.int(p.kind.tag()), sql.text(c.title), sql.text(c.body), sql.int(p.added), sql.int(p.added), sql.text(hash)],
+    )?
+}
+
+/// Makes the database match the file. A pin the file doesn't have goes back to being history.
+pub fn shared_adopt(dir: str, text: str) needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError, std.json.Bad } {
+    let from: Shared = std.json.decode<Shared>(text)?
+    let settings = from.settings.checked()
+    settings.welcomed = store_settings()?.welcomed
+    let names: Vec<str> = []
+    for g in from.groups { if !g.trim().is_empty() && !names.contains(g) { names.push(g.clone()) } }
+
+    // Clips come first and the switch happens in one piece, so a failure can't leave half the pins.
+    let pins: Vec<(i64, str, i64)> = []
+    let used = ""
+    for p in from.pins {
+        if p.kind is .Image && !plain_name(p.image) || !(p.kind is .Image) && p.text.trim().is_empty() { continue }
+        let key = if p.key.is_empty() { "" } else { next_letter(p.key, used) }
+        used.push(key)
+        let group: i64 = 0
+        for i in 0..names.len() { if names[i] == p.group { group = i.to_i64() + 1 } }
+        pins.push((clip_of(dir, p)?, key, group))
+    }
+    let mine = mark(text)
+    sql.tx_write(|mut tx: sql.Tx| {
+        let _ = tx.exec(sql"UPDATE clips SET pinned = 0, pin = '', grp = 0")?
+        let _ = tx.exec(sql"DELETE FROM groups")?
+        for i in 0..names.len() {
+            let id = i.to_i64() + 1
+            let _ = tx.exec(sql"INSERT INTO groups(id, name) VALUES(${id}, ${names[i]})")?
+        }
+        for p in pins { let _ = tx.exec(sql"UPDATE clips SET pinned = 1, pin = ${p.1}, grp = ${p.2} WHERE id = ${p.0}")? }
+        let _ = tx.exec(sql"INSERT INTO settings(key, value) VALUES('shared_mark', ${mine}) ON CONFLICT(key) DO UPDATE SET value = excluded.value")?
+    })?
+    store_save_settings(settings)?
+}
+
+/// `wanted` if it is a pin letter that isn't in `used`, else the first one that isn't.
+fn next_letter(wanted: str, used: str) -> str {
+    let order = "${std.text.ascii_upper_str(wanted)}$PIN_KEYS"
+    for ch in order.chars() {
+        let k = ""
+        std.text.push_scalar(mut k, ch)
+        if PIN_KEYS.contains(k) && !used.contains(k) { return k }
+    }
+    ""
+}

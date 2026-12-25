@@ -22,8 +22,11 @@ struct Host {
     /// Pin letters registered as shortcuts; `.None` while the popup is closed.
     armed: Option<str> = .None
     ready: bool = false
-    /// The history changed since the database file was last made whole.
+    /// Something changed since the files were last brought up to date.
     unsettled: bool = true
+    /// `config.json` as it was last read or written, and a newer text that may still be arriving.
+    shared: str = ""
+    arriving: str = ""
     calm: bool = false
     prefs_ready: bool = false
     /// Clips whose picture can't be read, so it isn't tried on every frame.
@@ -74,16 +77,18 @@ fn shell(s: State, tray: i32, calm: bool, mut sh: ui.app.Shell<Win, Msg>) {
 fn run(dir: str) needs { ui.WindowHost, Mac, sql.Db, sql.sqlite.Sqlite, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { sql.Error } {
     store_open()?
     let s = State.new()
-    s.settings = store_settings()?
     // What is already on the clipboard was copied before BloodTrails was watching.
     let h = Host { dir: dir.clone(), res: slot_text(SLOT_RES), seen: Mac.change_count() }
     h.calm = Mac.reduce_motion() == 1
+    let shared = read_shared(dir)
+    if shared.is_empty() || shared_is_ours(shared)? { h.shared = shared } else { let _ = adopt(mut s, mut h, shared)? }
+    s.settings = store_settings()?
     tell_time(mut s)
     reload(mut s)?
     s.ax = Mac.ax_trusted() == 1
     s.access = clipboard_access()
     s.login = Mac.login_get() == 1
-    s.prefs = !s.settings.welcomed
+    s.prefs = s.settings.welcomed is .None
 
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
@@ -107,7 +112,7 @@ fn run(dir: str) needs { ui.WindowHost, Mac, sql.Db, sql.sqlite.Sqlite, std.sys.
             for e in todo {
                 if !(e is .Poll | .DrainTray | .TrayState) { h.unsettled = true }
                 try { perform(mut r, mut s, mut h, e)? } catch {
-                    std.sys.IoError { .. } => s.notice = "A picture file couldn't be written or removed."
+                    std.sys.IoError { .. } => s.notice = "A file in the data folder couldn't be written or removed."
                     err => s.notice = "The history couldn't be saved: $err"
                 }
             }
@@ -235,10 +240,7 @@ fn perform(mut r: ui.app.Runner<Win, Msg>, mut s: State, mut h: Host, e: Effect)
                 s.login = Mac.login_get() == 1
             }
             poll(mut s, mut h)?
-            if h.unsettled {
-                h.unsettled = false
-                store_settle()?
-            }
+            if pull(mut r, mut s, mut h)? { settle(mut h)? }
         }
         .DrainTray => {
             while next_tray_action() is .Some(t) { let _ = r.send(mut s, .Popup, .Tray(t), update) }
@@ -250,22 +252,20 @@ fn perform(mut r: ui.app.Runner<Win, Msg>, mut s: State, mut h: Host, e: Effect)
             let _ = r.send(mut s, .Popup, .Opened, update)
         }
         .Use { id, how } => use_clip(mut r, mut s, mut h, id, how)?
-        .Pin { id, group } => {
-            let was = pinned_as(s, id)
-            if store_toggle_pin(id, group)?.is_empty() && was.is_empty() { s.notice = NO_LETTERS }
-            reload(mut s)?
-        }
-        .PutIn { id, group } => {
-            if !store_put_in(id, group)? { s.notice = NO_LETTERS }
-            reload(mut s)?
-        }
+        .Drag(first) => Mac.drag(if first { 1 } else { 0 })
+        .Pin { id, group } => { store_toggle_pin(id, group)?; reload(mut s)? }
+        .PutIn { id, group } => { store_put_in(id, group)?; reload(mut s)? }
         .AddGroup { name, clip } => {
             let g = store_add_group(name)?
-            if clip is .Some(id) { if !store_put_in(id, g)? { s.notice = NO_LETTERS } }
+            if clip is .Some(id) { store_put_in(id, g)? }
+            // A new group is made to be filled, so the next pins go there.
+            s.target = .Some(g)
             reload(mut s)?
-            s.pin_tab = .Group(g)
         }
-        .RenameGroup { id, name } => { store_rename_group(id, name)?; reload(mut s)? }
+        .RenameGroup { id, name } => {
+            if !store_rename_group(id, name)? { s.notice = "There is already a group called $name." }
+            reload(mut s)?
+        }
         .DropGroup(id) => { store_drop_group(id)?; reload(mut s)? }
         .Launch(id) => {
             for c in s.clips {
@@ -313,11 +313,72 @@ fn perform(mut r: ui.app.Runner<Win, Msg>, mut s: State, mut h: Host, e: Effect)
             Mac.open_privacy(page)
         }
         .Reveal => Mac.reveal("${h.dir}/trails.db")
-        .Quit => r.request_quit()
+        .Quit => { settle(mut h)?; r.request_quit() }
     }
 }
 
-const NO_LETTERS: str = "All 25 pin letters are in use. Unpin something first."
+/// The shared file, or nothing if there is none.
+fn read_shared(dir: str) -> str needs { std.sys.Fs } {
+    try { std.text.from_utf8_lossy(std.sys.Fs.read(shared_path(dir))?) } catch { std.sys.IoError { .. } => "" }
+}
+
+/// Takes over `text`, the shared file. One that can't be read is set aside, and a new one is written
+/// from the database. False when the database doesn't have it all yet and the file must be left alone.
+fn adopt(mut s: State, mut h: Host, text: str) -> bool needs { sql.Db, std.sys.Fs } fails { sql.Error } {
+    try { shared_adopt(h.dir, text)? } catch {
+        std.json.Bad { .. } => {
+            s.notice = "config.json couldn't be read. It is kept as config.broken.json."
+            try { std.sys.Fs.write("${h.dir}/config.broken.json", std.bytes.of_str(text))? } catch {
+                std.sys.IoError { .. } => { s.notice = "config.json couldn't be read, so it is left alone."; return false }
+            }
+        }
+        std.sys.IoError { .. } => { s.notice = "A pinned picture couldn't be copied."; return false }
+        _ => ?
+    }
+    h.shared = text.clone()
+    h.unsettled = true
+    true
+}
+
+/// Reads the shared file back when something else changed it. Returns whether it is safe to write:
+/// a file that is still arriving is left alone until it looks the same twice.
+fn pull(mut r: ui.app.Runner<Win, Msg>, mut s: State, mut h: Host) -> bool needs { ui.WindowHost, Mac, sql.Db, std.sys.Fs } fails { sql.Error } {
+    let text = read_shared(h.dir)
+    if text == h.shared { h.arriving = ""; return true }
+    if text != h.arriving { h.arriving = text; return false }
+    h.arriving = ""
+    if text.is_empty() { h.shared = ""; return true }
+    let old = (s.settings.hot_key, s.settings.hot_mods, s.settings.blood)
+    if !adopt(mut s, mut h, text)? { return false }
+    s.settings = store_settings()?
+    // The groups may have other numbers now.
+    s.shelf = .Trail
+    s.target = .None
+    s.ask = .None
+    s.naming = .None
+    reload(mut s)?
+    if !h.ready { return true }
+    if s.settings.hot_key != old.0 || s.settings.hot_mods != old.1 {
+        r.with_window(.Popup) { mut sh => s.hot_failed = !bind_open(mut sh, s.settings.hot_key, s.settings.hot_mods) }
+        show_tray(s)
+    }
+    if s.settings.blood != old.2 { dress(mut r, mut s, h.res) }
+    true
+}
+
+/// Brings the files up to date with the database.
+fn settle(mut h: Host) needs { sql.Db, sql.sqlite.Sqlite, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    if !h.unsettled { return }
+    h.unsettled = false
+    let text = try { shared_text()? } catch { std.json.Bad { .. } => { return }, _ => ? }
+    if text != h.shared {
+        std.sys.Fs.write(shared_path(h.dir), std.bytes.of_str(text))?
+        h.shared = text
+    }
+    shared_remember(h.shared)?
+    shared_images(h.dir)?
+    store_settle()?
+}
 
 /// Brings in Maccy's history. Copies go through the same rules as new ones.
 fn import_maccy(mut s: State, dir: str) needs { Mac, sql.Db, std.sys.Fs, std.sys.Env } fails { sql.Error, std.sys.IoError } {
@@ -349,11 +410,6 @@ fn past_of(meta: str, now: i64) -> Past {
     let num = [now, now, 1]
     for i in 0..3u64 { if i < l.len() { num[i] = std.num.parse_i64(l[i]) ?? num[i] } }
     Past { first_at: num[0], last_at: num[1], copies: num[2], pin: if l.len() > 3 { l[3].clone() } else { "" } }
-}
-
-fn pinned_as(s: State, id: i64) -> str {
-    for c in s.clips { if c.id == id { return c.pin.clone() } }
-    ""
 }
 
 /// Records what was copied since the last look.

@@ -87,9 +87,11 @@ int32_t bt_init(const uint8_t *dir, size_t len) {
         NSString *images = [path stringByAppendingPathComponent:@"images"];
         if (![fm createDirectoryAtPath:images withIntermediateDirectories:YES attributes:nil error:nil]) return -1;
         if (chmod(images.fileSystemRepresentation, 0700) != 0) return -1;
-        // SQLite's working files mean nothing on another machine.
+        // What config.json and pins/ don't cover stays out of Git unless the user edits this file.
         NSString *ignore = [path stringByAppendingPathComponent:@".gitignore"];
-        if (![fm fileExistsAtPath:ignore]) [@"trails.db-shm\ntrails.db-wal\n" writeToFile:ignore atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        NSString *old = [NSString stringWithContentsOfFile:ignore encoding:NSUTF8StringEncoding error:nil];
+        if (![fm fileExistsAtPath:ignore] || [old isEqualToString:@"trails.db-shm\ntrails.db-wal\n"])
+            [@"# The history. Settings, groups and pins are in config.json and pins/.\ntrails.db*\nimages/\nconfig.broken.json\n" writeToFile:ignore atomically:YES encoding:NSUTF8StringEncoding error:nil];
         slot_text(BT_DIR, path);
         // Inside the app the art sits in Resources; a bare binary finds it in the source folder.
         NSString *res = NSBundle.mainBundle.resourcePath;
@@ -470,6 +472,16 @@ void bt_place(uint64_t mode, double left, double top, double right, double botto
         at.x = MAX(NSMinX(area) + 8, MIN(at.x, NSMaxX(area) - w - 8));
         at.y = MAX(NSMinY(area) + 8, MIN(at.y, NSMaxY(area) - h - 8));
         [win setFrameOrigin:NSMakePoint(at.x - left, at.y - bottom)];
+    }
+}
+
+void bt_drag(uint64_t first) {
+    @autoreleasepool {
+        static NSPoint grip;
+        NSWindow *win = popup();
+        NSPoint mouse = NSEvent.mouseLocation, at = win.frame.origin;
+        if (first) grip = NSMakePoint(mouse.x - at.x, mouse.y - at.y);
+        else [win setFrameOrigin:NSMakePoint(mouse.x - grip.x, mouse.y - grip.y)];
     }
 }
 

@@ -1,12 +1,13 @@
 /// What the user can change, how it is stored, and which copies are never recorded.
 namespace trails
 
-@derive(Copy, Eq, Show)
+@derive(std.Json, Copy, Eq, Show)
 pub enum SearchMode { Exact, Fuzzy, Regex }
 
-@derive(Copy, Eq, Show)
+@derive(std.Json, Copy, Eq, Show)
 pub enum Place { Center, Pointer, Last }
 
+@derive(std.Json, Eq, Show)
 pub struct Settings {
     pub history: u64 = 500
     pub search: SearchMode = .Fuzzy
@@ -17,8 +18,8 @@ pub struct Settings {
     pub footer: bool = true
     /// How much blood there is, from 1 to 3.
     pub blood: u64 = 2
-    /// How dark the glass is, from 0 to 100.
-    pub tint: u64 = 35
+    /// How much black tints the glass, from 0 for the bare glass to 100 for solid black.
+    pub tint: u64 = 50
     /// macOS virtual key code of the shortcut that opens the popup; 8 is C.
     pub hot_key: u32 = 8
     pub hot_mods: u32 = 3
@@ -30,7 +31,9 @@ pub struct Settings {
         "Pasteboard generator type", "net.antelle.keeweb",
     ]
     pub ignore_patterns: Vec<str> = []
-    pub welcomed: bool = false
+    /// Whether the first-run window was closed on this Mac. It is the one setting that isn't shared.
+    @std.Json(omit_empty)
+    pub welcomed: Option<bool> = .None
 }
 
 pub const MOD_CMD: u32 = 1
@@ -89,8 +92,15 @@ pub fn Settings.pairs(s: Settings) -> Vec<(str, str)> {
         ("ignore_apps", std.text.join(s.ignore_apps, "\n")),
         ("ignore_types", std.text.join(s.ignore_types, "\n")),
         ("ignore_patterns", std.text.join(s.ignore_patterns, "\n")),
-        ("welcomed", flag(s.welcomed)),
+        ("welcomed", flag(s.welcomed is .Some(_))),
     ]
+}
+
+/// The same settings with every value that is out of range back at its default.
+pub fn Settings.checked(s: Settings) -> Settings {
+    let out = Settings {}
+    for p in s.pairs() { out.apply(p.0, p.1) }
+    out
 }
 
 /// Takes one stored pair. An unknown key or a value out of range leaves the default.
@@ -110,7 +120,7 @@ pub fn Settings.apply(mut s: Settings, key: str, value: str) {
         "ignore_apps" => s.ignore_apps = lines_of(value)
         "ignore_types" => s.ignore_types = lines_of(value)
         "ignore_patterns" => s.ignore_patterns = lines_of(value)
-        "welcomed" => s.welcomed = value.eq("1")
+        "welcomed" => s.welcomed = if value.eq("1") { .Some(true) } else { .None }
         _ => {}
     }
 }

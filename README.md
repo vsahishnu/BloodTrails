@@ -1,6 +1,6 @@
 # BloodTrails
 
-A clipboard manager for macOS, written in [Blood](https://github.com/anomalyco/blood). It remembers what you copy and brings it back from a translucent popup framed in dried blood, with three panes: sections by type, your history, and your pins.
+A clipboard manager for macOS, written in [Blood](https://github.com/anomalyco/blood). It remembers what you copy and brings it back from a translucent popup framed in dried blood, with your history, its types and your groups of pins.
 
 It needs macOS 15 or newer on Apple Silicon.
 
@@ -24,9 +24,15 @@ macOS protects Maccy's data, so it asks whether BloodTrails may read it. If you 
 
 ## Pins and groups
 
-The tabs above your pins switch between groups. **All** shows the first three pins of every group. Each type has its own tab, and **+** adds a group of your own.
+The tabs under the search bar choose what the list shows: **Trail** is your whole history, **Pinned** has every pin sorted by group, and each group has its own tab. **+** adds a group. Types and search work inside a tab too.
 
-Select a clip and press ⌘K to put it in a group; it's pinned if it wasn't yet. Pressing ⌥P while one of your groups is open puts the clip there too. You can rename or delete a group from its own tab. Deleting it keeps its pins.
+Pin with ⌥P or the pin button on a row. The first pin asks which group it goes in, and the pins after it follow without asking, so you can search and pin many in a row. **Pin to**, at the right of the tabs, shows where they go. Click it to choose ahead or to be asked each time. It goes back to asking when the popup closes.
+
+⌘K moves a clip to another group. While a group's tab is open, you can rename or delete it at the right of the tabs. Deleting it keeps its pins.
+
+The first 25 pins get a letter to paste them with. You can pin as many as you like.
+
+To move the popup, drag it by the search bar or any other empty part. To have it open where you left it, set **Settings > General > Appears at** to **Last place**.
 
 ## Permissions
 
@@ -43,7 +49,7 @@ macOS ties Accessibility to the app's signature. The default ad hoc signature ch
 
 ## How bloody
 
-**Settings > Appearance > Blood** has three levels: Trace, Flow and Flood. **Glass darkness** next to it sets how much of the desktop shows through.
+**Settings > Appearance > Blood** has three levels: Trace, Flow and Flood. **Black tint** below it sets how much of the desktop shows through: 0% is clear glass, 100% is solid black.
 
 ## Shortcuts
 
@@ -52,8 +58,9 @@ macOS ties Accessibility to the app's signature. The default ad hoc signature ch
 | ⇧⌘C | Opens and closes the popup |
 | Type | Searches |
 | ↑ ↓ | Moves through the pane |
-| Tab | Changes pane |
-| ← → | Changes pane too. In the grid they move between cells, and in the pins between tabs |
+| Tab, ⇧Tab | Next and previous tab |
+| ⌥↑ ⌥↓ | Previous and next type |
+| ← → | To the types and back, while the search is empty. In the grid they move between cells |
 | ↵ or click | Copies |
 | ⌥↵ or ⌥click | Pastes |
 | ⌥⇧↵ or ⌥⇧click | Pastes without formatting |
@@ -78,16 +85,22 @@ Everything is in `~/.config/bloodtrails`, or `$XDG_CONFIG_HOME/bloodtrails` if t
 
 | File | Holds |
 |---|---|
-| `trails.db` | Text, pins, groups and settings |
+| `config.json` | Settings, groups and pins, as text |
+| `pins/` | Pictures you pinned |
+| `trails.db` | The history |
 | `images/` | Copied pictures |
 
 Only your user account can read the folder. Nothing is sent anywhere.
 
 ### Syncing it with your dotfiles
 
-The folder can be a symlink into a dotfiles repository. `trails.db` is complete within a second of each change, and SQLite's working files are ignored by the folder's own `.gitignore`.
+The folder can be a symlink into a dotfiles repository. Its own `.gitignore` leaves the history out, so Git sees only `config.json` and `pins/`. `config.json` changes when you change a setting, a group or a pin, not when you copy something or use a pin.
 
-**The history is not encrypted.** Anything you copy that isn't marked private, such as an API key from a web page, would be committed and stay in Git's history. Keep that repository private, or leave the folder out of it. Quit BloodTrails before you pull a newer `trails.db`, and don't use the same history on two machines at once: Git can't merge it.
+It works in both directions: after a `git pull`, or an edit by hand, a running BloodTrails takes the new file over within two seconds. A pin that was removed from the file goes back to being history. If the file can't be read, for example because of a merge conflict, it is kept as `config.broken.json` and a new one is written from what BloodTrails has.
+
+The first-run window still opens once on each Mac, because permissions can't be synced. Pinned text loses its formatting on another Mac.
+
+**Nothing is encrypted.** The text of every pin is in `config.json`, so don't pin passwords if you commit it. To commit the history too, edit `.gitignore`. It is one binary file, so Git can only keep one Mac's version of it when both have copied something since the last pull.
 
 Copies that apps mark as private, as password managers do, are never read. Settings > Ignore adds your own apps, clipboard types and patterns.
 
@@ -110,6 +123,7 @@ blood test && blood check && blood lint
 | `main.blood` | The window loop, and everything that touches the system |
 | `app.blood` | State, and how it reacts to each message |
 | `view/` | Drawing |
+| `shared.blood` | `config.json`: writing it, and taking over a newer one |
 | `store.blood`, `search.blood`, `classify.blood`, `settings.blood` | History, search, types and preferences |
 | `mac.blood`, `native/` | The bridge to AppKit |
 

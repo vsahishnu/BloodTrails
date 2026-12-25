@@ -327,9 +327,9 @@ if __name__ == "__main__":
         **{f"drips{n}": lambda n=n: drips(n) for n in LEVELS},
         **{f"rule_h{n}": lambda n=n: vein(f"rule_h{n}", PANEL_W, 24, False, LEVELS[n][0]) for n in LEVELS},
         **{f"rule_v{n}": lambda n=n: vein(f"rule_v{n}", 446, 14, True, LEVELS[n][0]) for n in LEVELS},
-        "row": lambda: smear("row", 592, 49),
+        "row": lambda: smear("row", 799, 49),
         "side": lambda: smear("side", 160, 31),
-        "cell": lambda: smear("cell", 193, 126, True),
+        "cell": lambda: smear("cell", 195, 126, True),
         "portal": portal,
     }
     for name, make in parts.items():

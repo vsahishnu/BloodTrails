@@ -1,0 +1,77 @@
+namespace trails
+
+fn world() needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    store_open()?
+    std.sys.Fs.make_dir_all("d/images")?
+}
+
+test "a new machine gets the settings, groups and pins from the file" {
+    let text = ""
+    let png = Capture { kind: .Image, title: "Image 2 × 2", body: "", png: b"PNG1" }
+    let kept: Vec<u8> = []
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.MemFs } {
+        world()?
+        store_save_settings(Settings { tint: 80, place: .Pointer, welcomed: .Some(true), ..Settings {} })?
+        let g = store_add_group("Work")?
+        let _ = store_add_group("Empty")?
+        store_put_in(store_add("d", said("two\nlines"), 5)?, g)?
+        store_put_in(store_add("d", png, 6)?, 0)?
+        let _ = store_add("d", said("only history"), 7)?
+        text = shared_text()?
+        shared_images("d")?
+        kept = std.sys.Fs.read("d/pins/${png.hash()}.png")?
+        assert !text.contains("only history") && !text.contains("welcomed")
+    }
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.MemFs } {
+        world()?
+        std.sys.Fs.make_dir_all("d/pins")?
+        std.sys.Fs.write("d/pins/${png.hash()}.png", kept)?
+        let _ = store_add("d", said("already here"), 9)?
+        assert !shared_is_ours(text)?
+        shared_adopt("d", text)?
+        assert shared_is_ours(text)? && shared_text()? == text
+        let s = store_settings()?
+        assert s.tint == 80 && s.place is .Pointer && s.welcomed is .None
+        let all = store_list()?
+        assert titles(all) == "already here Image 2 × 2 two lines "
+        assert all[1].pin == "B" && all[2].pin == "A" && all[2].group == store_groups()?[0].id
+        assert std.sys.Fs.read(image_path("d", all[1].hash))? == b"PNG1"
+    }
+}
+
+test "a pin taken out of the file goes back to being history" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.MemFs } {
+        world()?
+        let id = store_add("d", said("a"), 1)?
+        store_toggle_pin(id, 0)?
+        shared_adopt("d", "{\"groups\": [\"Work\", \"Work\"]}")?
+        let all = store_list()?
+        assert all.len() == 1 && all[0].pin == "" && store_groups()?.len() == 1
+    }
+}
+
+test "a file edited by hand can't break anything" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.MemFs } {
+        world()?
+        let id = store_add("d", said("a"), 1)?
+        store_toggle_pin(id, 0)?
+        let refused = try { shared_adopt("d", "<<<<<<< HEAD\n{}")?; false } catch { std.json.Bad { .. } => true, _ => ? }
+        assert refused && store_list()?[0].pin == "A"
+        shared_adopt("d", "{\"settings\": {\"tint\": 900}, \"pins\": [{\"key\": \"A\", \"text\": \"x\"}, {\"key\": \"A\", \"text\": \"y\", \"group\": \"Gone\"}, {\"key\": \"P\", \"kind\": \"Image\", \"image\": \"../../x\"}, {\"key\": \"C\"}]}")?
+        let seen = ""
+        for c in store_list()? { if c.is_pinned() { seen.push("${c.title}${c.pin}${c.group} ") } }
+        assert store_settings()?.tint == 50 && (seen == "yB0 xA0 " || seen == "xA0 yB0 ")
+    }
+}
+
+test "using a pin leaves the file as it is" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.MemFs } {
+        world()?
+        let id = store_add("d", said("a"), 1)?
+        store_toggle_pin(id, 0)?
+        let before = shared_text()?
+        store_touch(id, 99)?
+        let _ = store_add("d", said("a"), 100)?
+        assert shared_text()? == before
+    }
+}

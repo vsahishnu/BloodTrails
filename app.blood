@@ -7,15 +7,19 @@ pub enum Win { Popup, Prefs }
 
 /// The part of the popup the arrow keys move in.
 @derive(Copy, Eq, Show)
-pub enum Pane { Sections, List, Pins }
+pub enum Pane { Sections, List }
 
 /// What to do with a chosen clip.
 @derive(Copy, Eq, Show)
 pub enum Use { Copy, Paste, Plain }
 
-/// Which pins the right pane lists: a few of every kind, one kind, or one of the user's groups.
+/// What the main pane lists: the whole history, every pin, or one group of them.
 @derive(Copy, Eq, Show)
-pub enum PinTab { All, Of(Kind), Group(i64) }
+pub enum Shelf { Trail, Pins, Group(i64) }
+
+/// What the open list of groups is for: placing a clip, or choosing where new pins go.
+@derive(Copy, Eq, Show)
+pub enum Ask { Clip(i64), Target }
 
 /// What the name being typed is for.
 @derive(Copy, Eq, Show)
@@ -43,7 +47,9 @@ pub enum Msg {
     Tray(Tray)
     Query(str)
     Move { dx: i64, dy: i64 }
-    NextPane { back: bool }
+    Focus(Pane)
+    /// Steps through the types, whichever pane has the arrows.
+    StepKind(i64)
     Section(Option<Kind>)
     Scroll(f32)
     /// The pointer came onto a row of the history, or left it.
@@ -55,8 +61,6 @@ pub enum Msg {
     Enter { alt: bool, plain: bool }
     /// A click on a row of the history.
     Pick { at: u64, alt: bool, plain: bool }
-    /// A click on a pinned clip.
-    PickPin { id: i64, alt: bool, plain: bool }
     /// The nth clip on screen, counted from 0.
     Nth { n: u64, how: Use }
     /// The pin recalled by a letter, as its place in the alphabet.
@@ -70,12 +74,18 @@ pub enum Msg {
     Clear { pinned: bool }
     Grid
     Preview
-    PinTab(PinTab)
-    /// Steps to the next pin tab, or back out to the history.
-    TabStep(i64)
+    Show(Shelf)
+    /// Goes to the next tab above the list, around the ends.
+    ShelfStep(i64)
+    /// Asks where new pins go.
+    Aim
+    /// The panel was taken hold of, moved, and let go.
+    Grab
+    Pull
+    Drop
     /// Asks which group the selected clip goes in.
     Regroup
-    /// The answer, as a line of the picker: 0 lists it by kind, then each group, then a new one.
+    /// The answer, as a line of the picker: 0 for no group, then each group, then a new one.
     PutIn(i64)
     NewGroup { clip: Option<i64> }
     RenameGroup(i64)
@@ -114,6 +124,8 @@ pub enum Effect {
     DrainTray
     /// Put the popup where it belongs and show it.
     Open
+    /// Keep the popup under the pointer; `true` when it is first taken hold of.
+    Drag(bool)
     Use { id: i64, how: Use }
     Pin { id: i64, group: i64 }
     PutIn { id: i64, group: i64 }
@@ -150,14 +162,15 @@ pub enum Row {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Day { Results, Today, Yesterday, Earlier }
+pub enum Day { Results, Today, Yesterday, Earlier, Group(i64) }
 
-pub fn Day.label(d: Day) -> str {
+pub fn State.head(s: State, d: Day) -> str {
     match d {
         .Results => "Results"
         .Today => "Today"
         .Yesterday => "Yesterday"
         .Earlier => "Earlier"
+        .Group(g) => if g == 0 { "No group" } else { s.group_label(g) }
     }
 }
 
@@ -186,9 +199,13 @@ pub const FOOT_H: f32 = 36.0
 pub const HEAD_H: f32 = 28.0
 pub const ITEM_H: f32 = 52.0
 pub const CELL_H: f32 = 132.0
-pub const COLS: u64 = 3
-/// How many pins of each group the first tab shows.
-pub const PINS_EACH: u64 = 3
+pub const COLS: u64 = 4
+pub const PILL_H: f32 = 25.0
+/// Room at the right of the tabs for where pins go.
+pub const AIM_W: f32 = 190.0
+pub const ASK_W: f32 = 250.0
+/// How many lines the list of groups shows before it scrolls.
+const ASK_ROWS: u64 = 7
 const NAME_CHARS: u64 = 16
 
 /// The painted parts, uploaded once. A part that couldn't be loaded stays `.none()` and is drawn plain.
@@ -204,8 +221,9 @@ pub struct Art {
     pub cell: ui.ImageId = ui.ImageId.none()
 }
 
-/// One group of the right pane.
-pub struct Shelf { pub tab: PinTab, pub label: str, pub items: Vec<u64> }
+/// A tab above the list. The one without a shelf adds a group.
+pub struct Pill { pub shelf: Option<Shelf>, pub label: str, pub w: f32 }
+
 const NOTICE_NONE: str = ""
 
 pub struct State {
@@ -225,13 +243,14 @@ pub struct State {
     /// Counts openings, so each starts the blood afresh.
     pub opens: u64 = 0
     pub running: bool = false
-    /// Position in `open_pins()`.
-    pub pin_sel: u64 = 0
     pub groups: Vec<Group> = []
-    pub pin_tab: PinTab = .All
-    /// The clip being put in a group, and the place in the list of groups.
-    pub moving: Option<i64> = .None
-    pub move_sel: u64 = 0
+    pub shelf: Shelf = .Trail
+    /// Where pins go without asking: a group, or 0 for none. It lasts until the popup closes.
+    pub target: Option<i64> = .None
+    pub ask: Option<Ask> = .None
+    /// Position in the list of groups.
+    pub ask_sel: u64 = 0
+    pub dragging: bool = false
     pub naming: Option<Naming> = .None
     pub group_name: str = ""
     pub art: Art = Art {}
@@ -268,79 +287,103 @@ pub fn State.new() -> State {
 
 /// The height the history can use.
 pub fn State.list_h(s: State) -> f32 {
-    POPUP_H - BAR_H - 2.0 - (if s.settings.footer { FOOT_H + 1.0 } else { 0.0 }) - 12.0
+    POPUP_H - s.head_h() - 2.0 - (if s.settings.footer { FOOT_H + 1.0 } else { 0.0 }) - 12.0
 }
 
-fn body_id() -> ui.Id { ui.key("root").child("place").child("panel").child("body") }
+fn panel_id() -> ui.Id { ui.key("root").child("place").child("panel") }
 
-pub fn search_id() -> ui.Id { body_id().child("bar").child("q") }
+pub fn search_id() -> ui.Id { panel_id().child("body").child("bar").child("q") }
 
-pub fn name_id() -> ui.Id { body_id().child("panes").child("pins").child("naming").child("name") }
+pub fn name_id() -> ui.Id { panel_id().child("pop").child("card").child("naming").child("name") }
 
-/// Every group of pins: the user's own first, then one for each kind that has pins left over.
-pub fn State.shelves(s: State) -> Vec<Shelf> {
-    let out: Vec<Shelf> = []
-    for g in s.groups {
-        let items: Vec<u64> = []
-        for i in 0..s.clips.len() { if s.clips[i].is_pinned() && s.clips[i].group == g.id { items.push(i) } }
-        out.push(Shelf { tab: .Group(g.id), label: g.name.clone(), items })
-    }
-    for k in KINDS {
-        let items: Vec<u64> = []
-        for i in 0..s.clips.len() { if s.clips[i].is_pinned() && s.clips[i].group == 0 && s.clips[i].kind == k { items.push(i) } }
-        if !items.is_empty() { out.push(Shelf { tab: .Of(k), label: k.label(), items }) }
-    }
-    out
+pub fn State.group_label(s: State, id: i64) -> str {
+    for g in s.groups { if g.id == id { return g.name.clone() } }
+    ""
 }
 
-/// The pins the right pane lists now, top to bottom.
-pub fn State.open_pins(s: State) -> Vec<u64> {
-    let out: Vec<u64> = []
-    for shelf in s.shelves() {
-        if s.pin_tab is .All {
-            for i in 0..std.num.min(shelf.items.len(), PINS_EACH) { out.push(shelf.items[i]) }
-        } else if shelf.tab == s.pin_tab {
-            for i in shelf.items { out.push(i) }
-        }
+pub fn State.on_shelf(s: State, c: Clip, shelf: Shelf) -> bool {
+    match shelf {
+        .Trail => true
+        .Pins => c.is_pinned()
+        .Group(g) => c.is_pinned() && c.group == g
     }
-    out
 }
 
-pub fn State.pin_count(s: State) -> u64 {
+/// How many clips a shelf holds.
+pub fn State.held(s: State, shelf: Shelf) -> u64 {
     let n: u64 = 0
-    for c in s.clips { if c.is_pinned() { n += 1 } }
+    for c in s.clips { if s.on_shelf(c, shelf) { n += 1 } }
     n
 }
 
-fn State.has_tab(s: State, tab: PinTab) -> bool {
-    if tab is .All { return true }
-    for shelf in s.shelves() { if shelf.tab == tab { return true } }
-    false
+fn State.shelves(s: State) -> Vec<Shelf> {
+    let out: Vec<Shelf> = [.Trail, .Pins]
+    for g in s.groups { out.push(.Group(g.id)) }
+    out
 }
 
-/// What the group picker offers: listing by kind, each group, and a new one.
-pub fn State.places(s: State) -> u64 { s.groups.len() + 2 }
+/// The tabs above the list, wrapped over as many lines as they need.
+pub fn State.pills(s: State) -> Vec<Vec<Pill>> {
+    let all: Vec<Pill> = []
+    for shelf in s.shelves() {
+        let label = match shelf {
+            .Trail => "Trail"
+            .Pins => "Pinned ${s.held(shelf)}"
+            .Group(g) => "${s.group_label(g)} ${s.held(shelf)}"
+        }
+        // The font gives every letter the same width.
+        let n: u64 = 0
+        for _c in label.chars() { n += 1 }
+        all.push(Pill { shelf: .Some(shelf), label, w: n.to_f32() * 7.1 + 22.0 })
+    }
+    all.push(Pill { shelf: .None, label: "+", w: 28.0 })
+    let rows: Vec<Vec<Pill>> = []
+    let row: Vec<Pill> = []
+    let used: f32 = 0.0
+    for p in move all {
+        if used + p.w > POPUP_W - 28.0 - AIM_W && !row.is_empty() {
+            rows.push(std.mem.take(mut row))
+            used = 0.0
+        }
+        used += p.w + 6.0
+        row.push(p)
+    }
+    rows.push(move row)
+    rows
+}
+
+/// The height of the search bar with the tabs below it.
+pub fn State.head_h(s: State) -> f32 { BAR_H + s.pills().len().to_f32() * (PILL_H + 6.0) + 4.0 }
+
+/// What the group picker offers: no group, each group, a new one, and to go back to asking.
+pub fn State.places(s: State) -> u64 { s.groups.len() + (if s.ask is .Some(.Target) { 3 } else { 2 }) }
+
+pub fn State.ask_list_h(s: State) -> f32 { std.num.min(s.places(), ASK_ROWS).to_f32() * 33.0 }
+
+/// Where the picker opens, from the top of the panel: at the clip it asks about, or under the tabs.
+pub fn State.ask_y(s: State) -> f32 {
+    let y = s.head_h() + 4.0
+    if s.ask is .Some(.Clip(id)) {
+        for i in 0..s.found.len() {
+            if s.clips[s.found[i]].id != id { continue }
+            let r = s.row_of(i)
+            y += s.tops[r] + row_h(s.rows[r]) - s.list.offset().to_f32() / 64.0
+        }
+    }
+    let low = POPUP_H - s.ask_list_h() - 96.0
+    if y > low { low } else if y < s.head_h() { s.head_h() } else { y }
+}
 
 /// The clip the keyboard acts on, as a position in `clips`.
 pub fn State.current(s: State) -> Option<u64> {
-    match s.pane {
-        .Pins => {
-            let pins = s.open_pins()
-            if s.pin_sel < pins.len() { .Some(pins[s.pin_sel]) } else { .None }
-        }
-        _ => if s.sel < s.found.len() { .Some(s.found[s.sel]) } else { .None }
-    }
+    if s.sel < s.found.len() { .Some(s.found[s.sel]) } else { .None }
 }
 
+/// How many clips of a kind the open shelf holds.
 pub fn State.count(s: State, kind: Option<Kind>) -> u64 {
-    match kind {
-        .None => s.clips.len()
-        .Some(k) => {
-            let n: u64 = 0
-            for c in s.clips { if c.kind == k { n += 1 } }
-            n
-        }
-    }
+    let n: u64 = 0
+    for c in s.clips { if s.on_shelf(c, s.shelf) && (kind is .None || kind == .Some(c.kind)) { n += 1 } }
+    n
 }
 
 /// Runs the search again and lays the result out. The selection stays on the same clip if it can.
@@ -348,7 +391,13 @@ pub fn State.refresh(mut s: State) {
     let was: i64 = if s.sel < s.found.len() && s.found[s.sel] < s.clips.len() { s.clips[s.found[s.sel]].id } else { -1 }
     let f = search(s.clips, s.section, s.query, s.settings.search)
     s.bad_query = f.bad
-    s.found = f.at
+    s.found = []
+    for i in f.at { if s.on_shelf(s.clips[i], s.shelf) { s.found.push(i) } }
+    if s.by_group() {
+        let all = std.mem.take(mut s.found)
+        for g in s.groups { for i in all { if s.clips[i].group == g.id { s.found.push(i) } } }
+        for i in all { if s.clips[i].group == 0 { s.found.push(i) } }
+    }
     s.sel = 0
     for i in 0..s.found.len() {
         if s.clips[s.found[i]].id == was { s.sel = i }
@@ -356,27 +405,45 @@ pub fn State.refresh(mut s: State) {
     s.lay_out()
 }
 
-/// Replaces the history, keeping the selection by clip rather than by position.
+/// Whether the list is laid out by group instead of by day.
+fn State.by_group(s: State) -> bool { s.shelf is .Pins && !s.groups.is_empty() && s.query.trim().is_empty() }
+
+fn State.id_at(s: State, at: u64) -> i64 {
+    if at < s.found.len() && s.found[at] < s.clips.len() { s.clips[s.found[at]].id } else { -1 }
+}
+
+/// Replaces the history. The selection stays on its clip, and what is on screen stays where it is.
 pub fn State.set_clips(mut s: State, move clips: Vec<Clip>) {
-    let was: i64 = if s.sel < s.found.len() && s.found[s.sel] < s.clips.len() { s.clips[s.found[s.sel]].id } else { -1 }
+    let was = s.id_at(s.sel)
     let at = s.sel
+    let hover = s.hover
+    let under = s.id_at(hover ?? 0)
+    let offset = s.list.offset()
+    let seen = s.in_view()
     s.clips = move clips
     s.found = []
+    if s.shelf is .Group(g) && s.group_label(g).is_empty() { s.shelf = .Trail }
+    if s.target is .Some(g) && g != 0 && s.group_label(g).is_empty() { s.target = .None }
     s.refresh()
     // When the clip itself is gone, its neighbour takes its place.
     s.sel = if at < s.found.len() { at } else if s.found.is_empty() { 0 } else { s.found.len() - 1 }
     for i in 0..s.found.len() {
         if s.clips[s.found[i]].id == was { s.sel = i }
     }
-    if !s.has_tab(s.pin_tab) { s.pin_tab = .All }
-    let pins = s.open_pins().len()
-    if s.pin_sel >= pins { s.pin_sel = if pins == 0 { 0 } else { pins - 1 } }
-    s.reveal()
+    if hover is .Some(i) && s.id_at(i) == under { s.hover = hover }
+    let _ = s.list.scroll_to(offset)
+    if seen { s.reveal() }
 }
 
 pub fn day_of(at: i64, now: i64, zone: i64) -> Day {
     let days = (now + zone) / 86400 - (at + zone) / 86400
     if days <= 0 { .Today } else if days == 1 { .Yesterday } else { .Earlier }
+}
+
+/// The heading a clip of the list goes under.
+fn State.day_at(s: State, at: u64) -> Day {
+    let c: view Clip = s.clips[s.found[at]]
+    if !s.query.trim().is_empty() { .Results } else if s.by_group() { .Group(c.group) } else { day_of(c.last_at, s.now, s.zone) }
 }
 
 fn State.lay_out(mut s: State) {
@@ -385,14 +452,14 @@ fn State.lay_out(mut s: State) {
     let last: Option<Day> = .None
     let i: u64 = 0
     while i < n {
-        let day: Day = if s.query.trim().is_empty() { day_of(s.clips[s.found[i]].last_at, s.now, s.zone) } else { .Results }
+        let day = s.day_at(i)
         if last != .Some(day) {
             rows.push(.Head(day))
             last = .Some(day)
         }
         if s.settings.grid {
             let k: u64 = 1
-            while k < COLS && i + k < n && (day is .Results || day_of(s.clips[s.found[i + k]].last_at, s.now, s.zone) == day) { k += 1 }
+            while k < COLS && i + k < n && s.day_at(i + k) == day { k += 1 }
             rows.push(.Cells { at: i, n: k })
             i += k
         } else {
@@ -436,6 +503,13 @@ fn State.row_of(s: State, at: u64) -> u64 {
     0
 }
 
+fn State.in_view(s: State) -> bool {
+    if s.rows.is_empty() { return true }
+    let r = s.row_of(s.sel)
+    let at = s.list.offset().to_f32() / 64.0
+    s.tops[r] >= at && s.tops[r] < at + s.list_h()
+}
+
 /// Scrolls just enough to show the selected clip, with its heading when it is the first.
 fn State.reveal(mut s: State) {
     if s.rows.is_empty() { return }
@@ -450,6 +524,17 @@ fn State.reveal(mut s: State) {
     }
 }
 
+/// Asks where a clip goes.
+fn State.ask_place(mut s: State, id: i64) {
+    s.naming = .None
+    s.ask = .Some(.Clip(id))
+    s.ask_sel = 0
+    for c in s.clips {
+        if c.id != id { continue }
+        for i in 0..s.groups.len() { if s.groups[i].id == c.group { s.ask_sel = i + 1 } }
+    }
+}
+
 fn State.push(mut s: State, move e: Effect) { s.todo.push(move e) }
 
 fn State.close(mut s: State) {
@@ -457,27 +542,44 @@ fn State.close(mut s: State) {
     s.peek = .None
     s.confirm = false
     s.notice = NOTICE_NONE
-    s.moving = .None
+    s.ask = .None
     s.naming = .None
+    s.dragging = false
 }
 
 /// Starts typing a name for a group.
 fn State.ask_name(mut s: State, n: Naming, old: str, mut c: ui.Cmds<Msg>) {
-    s.moving = .None
+    s.ask = .None
     s.naming = .Some(n)
     s.group_name = old.clone()
     c.focus(name_id())
 }
 
-/// Acts on a line of the group picker.
+/// Acts on a line of the group picker. The answer for a new pin holds for the ones after it.
 fn State.choose_place(mut s: State, at: u64, mut c: ui.Cmds<Msg>) {
-    let .Some(id) = s.moving else { return }
-    if at > s.groups.len() {
-        s.ask_name(.New { clip: .Some(id) }, "", mut c)
+    let .Some(ask) = s.ask else { return }
+    let clip: Option<i64> = if ask is .Clip(id) { .Some(id) } else { .None }
+    if at == s.groups.len() + 1 {
+        s.ask_name(.New { clip }, "", mut c)
         return
     }
-    s.moving = .None
-    s.push(.PutIn { id, group: if at == 0 { 0 } else { s.groups[at - 1].id } })
+    s.ask = .None
+    if at > s.groups.len() + 1 {
+        s.target = .None
+        return
+    }
+    let group: i64 = if at == 0 { 0 } else { s.groups[at - 1].id }
+    if clip is .Some(id) {
+        if !s.pinned(id) { s.target = .Some(group) }
+        s.push(.PutIn { id, group })
+    } else {
+        s.target = .Some(group)
+    }
+}
+
+fn State.pinned(s: State, id: i64) -> bool {
+    for c in s.clips { if c.id == id { return c.is_pinned() } }
+    false
 }
 
 fn State.use_at(mut s: State, ix: u64, how: Use) {
@@ -496,25 +598,44 @@ fn step(at: u64, by: i64, len: u64) -> u64 {
 }
 
 fn State.go(mut s: State, dx: i64, dy: i64) {
-    match s.pane {
-        .List => {
-            let by = if s.settings.grid { dx + dy * COLS.to_i64() } else { dy }
-            s.sel = step(s.sel, by, s.found.len())
-            s.reveal()
-        }
-        .Pins => s.pin_sel = step(s.pin_sel, dy, s.open_pins().len())
-        .Sections => {
-            let at: u64 = match s.section {
-                .None => 0
-                .Some(k) => k.tag().to_u64() + 1
-            }
-            let to = step(at, dy, KINDS.len() + 1)
-            s.section = if to == 0 { .None } else { .Some(KINDS[to - 1]) }
-            s.sel = 0
-            s.refresh()
-            s.sel = 0
-        }
+    if s.pane is .Sections {
+        s.step_kind(dy)
+        return
     }
+    let first = s.settings.grid && !s.rows.is_empty() && (match s.rows[s.row_of(s.sel)] { .Cells { at, .. } => at == s.sel, _ => false })
+    if first && dx < 0 {
+        s.pane = .Sections
+        return
+    }
+    s.sel = step(s.sel, if s.settings.grid { dx + dy * COLS.to_i64() } else { dy }, s.found.len())
+    s.reveal()
+}
+
+fn State.step_kind(mut s: State, by: i64) {
+    let at: u64 = match s.section {
+        .None => 0
+        .Some(k) => k.tag().to_u64() + 1
+    }
+    let to = step(at, by, KINDS.len() + 1)
+    s.section = if to == 0 { .None } else { .Some(KINDS[to - 1]) }
+    s.from_top()
+}
+
+/// Searches again and starts at the first result.
+fn State.from_top(mut s: State) {
+    s.peek = .None
+    s.refresh()
+    s.sel = 0
+    let _ = s.list.scroll_to(0)
+}
+
+fn State.show(mut s: State, shelf: Shelf) {
+    s.shelf = shelf
+    s.section = .None
+    s.naming = .None
+    s.ask = .None
+    s.pane = .List
+    s.from_top()
 }
 
 fn clamp_to(v: u64, by: i64, lo: i64, hi: i64) -> u64 {
@@ -522,9 +643,13 @@ fn clamp_to(v: u64, by: i64, lo: i64, hi: i64) -> u64 {
     (if to < lo { lo } else if to > hi { hi } else { to }).to_u64()
 }
 
-/// Pinning while one of the user's groups is open puts the clip there.
+/// Unpins a pinned clip. Another goes where the last ones went, or the user is asked; pinning the same
+/// clip again takes the question back.
 fn State.toggle_pin(mut s: State, id: i64) {
-    s.push(.Pin { id, group: if s.pin_tab is .Group(g) { g } else { 0 } })
+    let asked = s.ask == .Some(.Clip(id))
+    s.ask = .None
+    if asked { return }
+    if s.pinned(id) { s.push(.Pin { id, group: 0 }) } else if s.target is .Some(group) { s.push(.Pin { id, group }) } else { s.ask_place(id) }
 }
 
 fn State.save(mut s: State) { s.push(.SaveSettings) }
@@ -560,20 +685,18 @@ pub fn update(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
             s.pane = .List
             s.peek = .None
             s.confirm = false
-            s.pin_tab = .All
-            s.pin_sel = 0
-            s.refresh()
-            s.sel = 0
-            let _ = s.list.scroll_to(0)
+            s.shelf = .Trail
+            s.target = .None
+            s.from_top()
             c.focus(search_id())
         }
         .Blurred => if s.open { s.close() }
         .Escape => {
             if s.confirm {
                 s.confirm = false
-            } else if s.naming is .Some(_) || s.moving is .Some(_) {
+            } else if s.naming is .Some(_) || s.ask is .Some(_) {
                 s.naming = .None
-                s.moving = .None
+                s.ask = .None
                 c.focus(search_id())
             } else if s.peek is .Some(_) {
                 s.peek = .None
@@ -598,35 +721,23 @@ pub fn update(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
             s.query = move q
             s.notice = NOTICE_NONE
             s.pane = .List
-            s.peek = .None
-            s.refresh()
-            s.sel = 0
-            let _ = s.list.scroll_to(0)
+            s.ask = .None
+            s.from_top()
         }
         .Move { dx, dy } => {
             s.notice = NOTICE_NONE
-            if s.moving is .Some(_) {
-                s.move_sel = step(s.move_sel, dy, s.places())
+            if s.ask is .Some(_) {
+                s.ask_sel = step(s.ask_sel, dy, s.places())
                 return
             }
             s.go(dx, dy)
             if s.peek is .Some(_) && s.current() is .Some(ix) { s.push(.Load(s.clips[ix].id)) }
         }
-        .NextPane { back } => {
-            let has_pins = !s.open_pins().is_empty()
-            s.pane = match s.pane {
-                .Sections => if back && has_pins { .Pins } else { .List }
-                .List => if back || !has_pins { .Sections } else { .Pins }
-                .Pins => if back { .List } else { .Sections }
-            }
-            c.focus(search_id())
-        }
+        .Focus(p) => { s.pane = p; c.focus(search_id()) }
+        .StepKind(by) => s.step_kind(by)
         .Section(k) => {
             s.section = k
-            s.peek = .None
-            s.refresh()
-            s.sel = 0
-            let _ = s.list.scroll_to(0)
+            s.from_top()
             c.focus(search_id())
         }
         .Scroll(dy) => { s.hover = .None; let _ = s.list.scroll_by(dy) }
@@ -637,8 +748,8 @@ pub fn update(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
             if s.confirm {
                 s.confirm = false
                 s.push(.Clear(true))
-            } else if s.moving is .Some(_) {
-                s.choose_place(s.move_sel, mut c)
+            } else if s.ask is .Some(_) {
+                s.choose_place(s.ask_sel, mut c)
             } else if s.current() is .Some(ix) {
                 s.use_at(ix, use_for(s.settings.auto_paste, alt, plain))
             }
@@ -650,11 +761,10 @@ pub fn update(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
                 s.use_at(s.found[at], use_for(s.settings.auto_paste, alt, plain))
             }
         }
-        .PickPin { id, alt, plain } => s.push(.Use { id, how: use_for(s.settings.auto_paste, alt, plain) })
         .Nth { n, how } => if n < s.found.len() { s.use_at(s.found[n], how) }
         .PinKey(n) => {
             for i in 0..s.clips.len() {
-                if s.clips[i].is_pinned() && s.clips[i].pin.byte(0).to_u64() == n + 65 { s.use_at(i, .Paste) }
+                if !s.clips[i].pin.is_empty() && s.clips[i].pin.byte(0).to_u64() == n + 65 { s.use_at(i, .Paste) }
             }
         }
         .TogglePin => if s.current() is .Some(ix) { s.toggle_pin(s.clips[ix].id) }
@@ -680,26 +790,25 @@ pub fn update(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
                 s.push(.Load(s.clips[ix].id))
             }
         }
-        .PinTab(tab) => {
-            s.pin_tab = tab
-            s.pin_sel = 0
+        .Show(shelf) => { s.show(shelf); c.focus(search_id()) }
+        .ShelfStep(by) => {
+            let all = s.shelves()
+            let at: u64 = 0
+            for i in 0..all.len() { if all[i] == s.shelf { at = i } }
+            let n = all.len().to_i64()
+            s.show(all[((at.to_i64() + by + n) % n).to_u64()])
+        }
+        .Aim => {
             s.naming = .None
-            s.moving = .None
+            s.ask = if s.ask is .Some(.Target) { .None } else { .Some(.Target) }
+            s.ask_sel = 0
+            if s.target is .Some(g) { for i in 0..s.groups.len() { if s.groups[i].id == g { s.ask_sel = i + 1 } } }
             c.focus(search_id())
         }
-        .TabStep(by) => {
-            let tabs: Vec<PinTab> = [.All]
-            for shelf in s.shelves() { tabs.push(shelf.tab) }
-            let at: u64 = 0
-            for i in 0..tabs.len() { if tabs[i] == s.pin_tab { at = i } }
-            if by < 0 && at == 0 { s.pane = .List } else { s.pin_tab = tabs[step(at, by, tabs.len())] }
-            s.pin_sel = 0
-        }
-        .Regroup => if s.current() is .Some(ix) {
-            s.moving = .Some(s.clips[ix].id)
-            s.move_sel = 0
-            for i in 0..s.groups.len() { if s.groups[i].id == s.clips[ix].group { s.move_sel = i + 1 } }
-        }
+        .Grab => { s.dragging = true; s.push(.Drag(true)); c.focus(search_id()) }
+        .Pull => if s.dragging { s.push(.Drag(false)) }
+        .Drop => s.dragging = false
+        .Regroup => if s.current() is .Some(ix) { s.ask_place(s.clips[ix].id) }
         .PutIn(at) => {
             s.choose_place(at.to_u64(), mut c)
             if s.naming is .None { c.focus(search_id()) }
@@ -710,7 +819,7 @@ pub fn update(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
             for g in s.groups { if g.id == id { old = g.name.clone() } }
             s.ask_name(.Rename(id), old, mut c)
         }
-        .DropGroup(id) => { s.pin_tab = .All; s.push(.DropGroup(id)) }
+        .DropGroup(id) => { s.show(.Trail); s.push(.DropGroup(id)) }
         .GroupName(t) => s.group_name = move t
         .NameDone => {
             let name = short_name(s.group_name)
@@ -730,7 +839,7 @@ pub fn update(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         .ClosePrefs => {
             s.prefs = false
             s.recording = false
-            if !s.settings.welcomed { s.settings.welcomed = true; s.save() }
+            if s.settings.welcomed is .None { s.settings.welcomed = .Some(true); s.save() }
         }
         .Tab(t) => { s.tab = t; s.recording = false }
         .History(by) => {
