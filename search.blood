@@ -1,0 +1,71 @@
+/// Finds clips by what they say.
+namespace trails
+
+pub struct Found {
+    /// Positions in the clip list, best first.
+    pub at: Vec<u64>
+    /// Set when the query is a pattern that can't be read.
+    pub bad: bool = false
+}
+
+/// The clips of `kind` that match `query`, or all of that kind in their own order when it is empty.
+pub fn search(clips: Vec<Clip>, kind: Option<Kind>, query: str, mode: SearchMode) -> Found {
+    let q = query.trim()
+    let at: Vec<u64> = []
+    if q.is_empty() {
+        for i in 0..clips.len() {
+            if fits(clips[i], kind) { at.push(i) }
+        }
+        return Found { at }
+    }
+    match mode {
+        .Exact => {
+            let low = std.text.lower(q)
+            for i in 0..clips.len() {
+                if fits(clips[i], kind) && says(clips[i], low) { at.push(i) }
+            }
+            Found { at }
+        }
+        .Regex => {
+            let m = try { regex.Matcher.compile(q, regex.CompileOptions {})? } catch { regex.Refused { .. } => return Found { at: [], bad: true } }
+            for i in 0..clips.len() {
+                if fits(clips[i], kind) && (regex.is_match(m, clips[i].title) || regex.is_match(m, clips[i].body)) { at.push(i) }
+            }
+            Found { at }
+        }
+        .Fuzzy => {
+            let low = std.text.lower(q)
+            let m = fuzzy.Matcher.new(.Insensitive)
+            let ranked: Vec<(i64, u64)> = []
+            for i in 0..clips.len() {
+                if !fits(clips[i], kind) { continue }
+                // Words that appear as typed always beat letters scattered over a line.
+                if says(clips[i], low) {
+                    ranked.push((1_000_000, i))
+                } else if m.match_indices(q, clips[i].title) is .Some(hit) {
+                    if !scattered(hit, q) { ranked.push((hit.score, i)) }
+                }
+            }
+            ranked.sort_by { a, b => if a.0 != b.0 { b.0.cmp(a.0) } else { a.1.cmp(b.1) } }
+            for r in ranked { at.push(r.1) }
+            Found { at }
+        }
+    }
+}
+
+fn fits(c: Clip, kind: Option<Kind>) -> bool {
+    match kind {
+        .Some(k) => c.kind == k
+        .None => true
+    }
+}
+
+fn says(c: Clip, low: str) -> bool {
+    std.text.lower(c.title).contains(low) || std.text.lower(c.body).contains(low) || std.text.lower(c.app_name).contains(low)
+}
+
+/// Whether the matched letters are spread too thin to be what the user meant.
+fn scattered(hit: fuzzy.Match, q: str) -> bool {
+    let n = hit.positions.len()
+    n > 1 && hit.positions[n - 1] - hit.positions[0] > q.len() * 4
+}

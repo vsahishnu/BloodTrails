@@ -1,0 +1,95 @@
+/// Blood's palette and the small parts both windows are built from.
+namespace trails
+
+pub const RED: u32 = 0xdc1f3a
+pub const RED_LIGHT: u32 = 0xff7a8c
+/// Dried blood that is still light enough to read.
+pub const CLOT: u32 = 0xff97a4
+pub const GROUND: u32 = 0x040203
+pub const WHITE: u32 = 0xffffff
+/// Text, from strongest to faintest.
+pub const INK: u32 = 0xffffff
+pub const INK_2: u32 = 0xeee9e5
+pub const INK_3: u32 = 0xc9c1ba
+
+/// OpenMono, by the OpenCode team, in the cuts the app uses. `main.blood` loads the files.
+pub const F_TEXT: u8 = 16
+pub const F_MEDIUM: u8 = 17
+pub const F_CODE: u8 = 18
+/// The full width, for what is read most.
+pub const F_TITLE: u8 = 20
+/// OpenMono Kinky, the cut with the curled tails, for headings.
+pub const F_HEAD: u8 = 19
+
+pub fn color(rgb: u32, a: f32) -> ui.Color { ui.Color.from_rgb(rgb, a) }
+
+/// White laid over dark glass. The renderer blends in linear light, where a small share of white
+/// is far brighter than it sounds; this makes `a` mean what it looks like.
+pub fn veil(a: f32) -> ui.Color { color(WHITE, a * a * 1.6 + a * 0.05) }
+
+pub fn ink(mut v: ui.View<Msg>, rgb: u32, size: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(color(rgb, 1.0)), font: ui.Font.sized(size, face) })
+}
+
+/// Text on one line that ends in an ellipsis when it doesn't fit.
+pub fn line(mut v: ui.View<Msg>, key: str, text: str, h: f32, style: ui.StyleId) {
+    v.text_box(key, text, .Fill, .Fixed(h), style)
+}
+
+pub fn symbol(mut v: ui.View<Msg>, key: str, name: str, size: f32, rgb: u32) {
+    let st = v.style(ui.Style { color: .Some(color(rgb, 1.0)) })
+    v.icon_styled(key, name, ui.Size { w: size, h: size }, ui.IconSpec {}, st)
+    v.decorative()
+}
+
+/// A row that can be selected and pointed at. A selected one lies in a pool of blood, `w` by `h`.
+pub fn pool(mut v: ui.View<Msg>, key: str, w: f32, h: f32, on: bool, focused: bool, image: ui.ImageId, pad: ui.Insets, gap: f32, body: |mut ui.View<Msg>| -> ()) {
+    let painted = on && !image.is_none()
+    let st = v.style(ui.Style {
+        radius: 9.0, clip_children: true
+        bg: .Some(if on && !painted { color(RED, 0.24) } else { ui.Color.clear() })
+        hover_bg: .Some(if on { ui.Color.clear() } else { color(RED, 0.10) })
+    })
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) { mut v =>
+        if painted {
+            let dim = v.style(ui.Style { opacity: if focused { 1.0 } else { 0.55 } })
+            v.image_styled("pool", ui.Size { w, h }, image, dim)
+            v.decorative()
+        }
+        v.row("in", ui.Box { h: .Fill, gap, align: .Center, pad }) { mut v => body(mut v) }
+    }
+}
+
+/// Lays a painted part at a place in the enclosing stack, over what is already there.
+pub fn paint(mut v: ui.View<Msg>, key: str, image: ui.ImageId, x: f32, y: f32, w: f32, h: f32) {
+    if image.is_none() { return }
+    v.col(key, ui.Box { h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.image("art", ui.Size { w, h }, image)
+        v.decorative()
+    }
+}
+
+/// A line, or only its room when `plain` is false because a vein is painted there.
+pub fn rule_h(mut v: ui.View<Msg>, key: str, plain: bool) {
+    let st = v.style(ui.Style { bg: .Some(if plain { veil(0.08) } else { ui.Color.clear() }) })
+    v.rect(key, ui.Box { h: .Fixed(1.0), style: st })
+}
+
+pub fn rule_v(mut v: ui.View<Msg>, key: str, plain: bool) {
+    let st = v.style(ui.Style { bg: .Some(if plain { veil(0.08) } else { ui.Color.clear() }) })
+    v.rect(key, ui.Box { w: .Fixed(1.0), h: .Fill, style: st })
+}
+
+/// A button; \`strong\` fills it with red.
+pub fn pill(mut v: ui.View<Msg>, key: str, label: str, strong: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(11.0, 5.0)
+        radius: 7.0
+        font: ui.Font.aligned(12.0, F_MEDIUM, .Center)
+        color: .Some(color(INK, 1.0))
+        bg: .Some(if strong { color(RED, 0.85) } else { veil(0.09) })
+        hover_bg: .Some(if strong { color(RED, 1.0) } else { veil(0.15) })
+        pressed_bg: .Some(if strong { color(0xb8162e, 1.0) } else { veil(0.2) })
+    })
+    v.button_box(key, label, .Hug, .Hug, st, move msg)
+}

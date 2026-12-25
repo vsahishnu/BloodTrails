@@ -1,0 +1,602 @@
+/// The popup: search on top, sections on the left, the trail in the middle, pins on the right.
+namespace trails
+
+const SIDE_W: f32 = 148.0
+const PINS_W: f32 = 206.0
+/// How strongly the portal shows at each level of blood.
+const PORTAL: [f32; 3] = [0.38, 0.66, 0.95]
+const MID_W: f32 = POPUP_W - SIDE_W - PINS_W - 2.0
+
+/// Hotkey ids. The popup's own shortcuts exist only while it is open: with Option held, a
+/// focused text field would otherwise type a symbol instead of passing the key on.
+pub const HOT_OPEN: u32 = 1
+pub const HOT_PIN: u32 = 2
+pub const HOT_PASTE: u32 = 10
+pub const HOT_PLAIN: u32 = 20
+pub const HOT_LETTER: u32 = 100
+
+pub fn draw_popup(s: State, mut v: ui.View<Msg>) {
+    v.stack("root", ui.Box { h: .Fill }) { mut v =>
+        v.col("place", ui.Box { h: .Fill, pad: ui.Insets { left: LEFT, top: TOP, right: RIGHT, bottom: BOTTOM, specified: true } }) { mut v =>
+            draw_panel(s, mut v)
+        }
+        // Each opening starts with the drips drawn back up and lets them run down.
+        let run = v.spring("run ${s.opens}", if s.running { 1.0 } else { 0.0 }, ui.motion.CAMERA)
+        paint(mut v, "drips", s.art.drips, 0.0, TOP + POPUP_H, WIN_W, BOTTOM * (0.12 + 0.88 * run))
+        paint(mut v, "frame", s.art.frame, 0.0, 0.0, WIN_W, WIN_H)
+        v.key(ui.KeyIn.Hotkey { id: HOT_OPEN }, ui.Mods {}, .Toggle)
+        if s.open { bind_hotkeys(mut v) }
+    }
+    // The room around the panel looks like the desktop, so a click there closes like one.
+    v.on_input { move e =>
+        let inside = e.x >= LEFT && e.x < LEFT + POPUP_W && e.y >= TOP && e.y < TOP + POPUP_H
+        if !inside && e.kind is .Down { .. } { .Send(.Blurred) } else { .Pass }
+    }
+}
+
+fn has_footer(s: State) -> bool { s.settings.footer || s.confirm || !s.notice.is_empty() }
+
+fn draw_panel(s: State, mut v: ui.View<Msg>) {
+    // Black mixes in linear light, where a little less than all of it still lets a lot through.
+    let shade = 0.30 + 0.68 * std.f32.sqrt(s.settings.tint.to_f32() / 100.0)
+    let root = v.style(ui.Style { bg: .Some(color(GROUND, shade)), radius: 18.0, clip_children: true })
+    let foot = POPUP_H - FOOT_H - 1.0
+    let panes_h = (if has_footer(s) { foot } else { POPUP_H }) - BAR_H
+    v.stack("panel", ui.Box { w: .Fixed(POPUP_W), h: .Fixed(POPUP_H), style: root }) { mut v =>
+        if !s.art.portal.is_none() {
+            let dim = v.style(ui.Style { opacity: PORTAL[s.settings.blood - 1] })
+            v.image_styled("portal", ui.Size { w: POPUP_W, h: POPUP_H }, s.art.portal, dim)
+            v.decorative()
+        }
+        v.col("body", ui.Box { h: .Fill }) { mut v =>
+            draw_bar(s, mut v)
+            rule_h(mut v, "top", s.art.rule_h.is_none())
+            v.row("panes", ui.Box { h: .Fill }) { mut v =>
+                draw_sections(s, mut v)
+                rule_v(mut v, "left", s.art.rule_v.is_none())
+                draw_middle(s, mut v)
+                rule_v(mut v, "right", s.art.rule_v.is_none())
+                draw_pins(s, mut v)
+            }
+            if has_footer(s) {
+                rule_h(mut v, "bottom", s.art.rule_h.is_none())
+                draw_footer(s, mut v)
+            }
+        }
+        // The veins are thicker than the lines they follow, so they are laid over them.
+        paint(mut v, "vein_l", s.art.rule_v, SIDE_W - 6.5, BAR_H, 14.0, panes_h)
+        paint(mut v, "vein_r", s.art.rule_v, POPUP_W - PINS_W - 7.5, BAR_H, 14.0, panes_h)
+        if has_footer(s) { paint(mut v, "vein_b", s.art.rule_h, 0.0, foot - 11.5, POPUP_W, 24.0) }
+        paint(mut v, "vein_t", s.art.rule_h, 0.0, BAR_H - 11.5, POPUP_W, 24.0)
+    }
+}
+
+fn bind_hotkeys(mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Hotkey { id: HOT_PIN }, ui.Mods {}, .TogglePin)
+    for i in 0..9u64 {
+        let ch = '1' + i.to_u32()
+        v.key(ui.KeyIn.Hotkey { id: HOT_PASTE + i.to_u32() }, ui.Mods {}, .Nth { n: i, how: .Paste })
+        v.key(ui.KeyIn.Hotkey { id: HOT_PLAIN + i.to_u32() }, ui.Mods {}, .Nth { n: i, how: .Plain })
+        v.key(ui.KeyIn.Char { ch }, ui.Mods { cmd: true }, .Nth { n: i, how: .Copy })
+    }
+    for i in 0..26u64 { v.key(ui.KeyIn.Hotkey { id: HOT_LETTER + i.to_u32() }, ui.Mods {}, .PinKey(i)) }
+}
+
+/// Keys the search field would keep for itself, so they are bound on the field.
+fn bind_field_keys(s: State, mut v: ui.View<Msg>) {
+    let none = ui.Mods {}
+    let opt = ui.Mods { opt: true }
+    v.on_key(.Up, none, .Move { dx: 0, dy: -1 })
+    v.on_key(.Down, none, .Move { dx: 0, dy: 1 })
+    v.on_key(.PageUp, none, .Move { dx: 0, dy: -7 })
+    v.on_key(.PageDown, none, .Move { dx: 0, dy: 7 })
+    v.on_key(.Tab, none, .NextPane { back: false })
+    v.on_key(.Tab, ui.Mods { shift: true }, .NextPane { back: true })
+    v.on_key(.Enter, none, .Enter { alt: false, plain: false })
+    v.on_key(.Enter, opt, .Enter { alt: true, plain: false })
+    v.on_key(.Enter, ui.Mods { opt: true, shift: true }, .Enter { alt: true, plain: true })
+    v.on_key(.Backspace, opt, .Delete)
+    v.on_key(.Backspace, ui.Mods { opt: true, cmd: true }, .Clear { pinned: false })
+    v.on_key(.Backspace, ui.Mods { opt: true, cmd: true, shift: true }, .Clear { pinned: true })
+    v.on_key(.Escape, none, .Escape)
+    v.on_key(.Char { ch: 'g' }, ui.Mods { cmd: true }, .Grid)
+    v.on_key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .OpenIt)
+    v.on_key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .Regroup)
+    v.on_key(.Char { ch: ',' }, ui.Mods { cmd: true }, .OpenPrefs)
+    // An empty field has no use for these, so they work on the list instead.
+    if s.query.is_empty() {
+        v.on_key(.Space, none, .Preview)
+        if s.settings.grid && s.pane is .List {
+            v.on_key(.Left, none, .Move { dx: -1, dy: 0 })
+            v.on_key(.Right, none, .Move { dx: 1, dy: 0 })
+        } else if s.pane is .Pins {
+            v.on_key(.Left, none, .TabStep(-1))
+            v.on_key(.Right, none, .TabStep(1))
+        } else {
+            v.on_key(.Left, none, .NextPane { back: true })
+            v.on_key(.Right, none, .NextPane { back: false })
+        }
+    }
+}
+
+fn draw_bar(s: State, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { pad: ui.Insets.xy(18.0, 0.0) })
+    let field = v.style(ui.Style {
+        color: .Some(color(INK, 1.0)), caret_ink: .Some(color(RED_LIGHT, 1.0))
+        font: ui.Font.sized(18.0, F_TEXT), bg: .Some(ui.Color.clear())
+        hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear())
+    })
+    v.row("bar", ui.Box { h: .Fixed(BAR_H), style: bar, gap: 8.0, align: .Center }) { mut v =>
+        symbol(mut v, "drop", if s.paused { "drop" } else { "drop.fill" }, 20.0, RED)
+        v.field("q", "Search your trail", s.query, ui.FieldSpec { style: field, h: .Fixed(36.0) }) { move t => .Query(move t) }
+        bind_field_keys(s, mut v)
+        if s.paused {
+            let st = ink(mut v, RED_LIGHT, 11.5, F_MEDIUM)
+            v.text("paused", "Paused", st)
+        }
+        tool(mut v, "grid", if s.settings.grid { "list.bullet" } else { "square.grid.2x2" }, if s.settings.grid { "Show as list" } else { "Show as grid" }, .Grid)
+        tool(mut v, "prefs", "gearshape", "Settings", .OpenPrefs)
+    }
+}
+
+fn tool(mut v: ui.View<Msg>, key: str, icon: str, label: str, move msg: Msg) {
+    let st = v.style(ui.Style { pad: ui.Insets.all(7.0), radius: 7.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(veil(0.09)) })
+    v.row(key, ui.Box { w: .Hug, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe(0, label)
+        symbol(mut v, "i", icon, 15.0, INK_3)
+    }
+}
+
+fn heading(mut v: ui.View<Msg>, key: str, text: str) {
+    let st = v.style(ui.Style { color: .Some(color(CLOT, 1.0)), font: ui.Font.sized(13.5, F_HEAD), pad: ui.Insets.xy(9.0, 5.0) })
+    v.text_box(key, text, .Fill, .Fixed(HEAD_H - 2.0), st)
+}
+
+fn draw_sections(s: State, mut v: ui.View<Msg>) {
+    let side = v.style(ui.Style { pad: ui.Insets.all(8.0), bg: .Some(color(0, 0.16)) })
+    v.col("sections", ui.Box { w: .Fixed(SIDE_W), h: .Fill, gap: 2.0, style: side }) { mut v =>
+        heading(mut v, "h", "Trail")
+        section(s, mut v, .None, "All", "tray.full")
+        for k in KINDS { section(s, mut v, .Some(k), k.label(), k.icon()) }
+    }
+}
+
+fn section(s: State, mut v: ui.View<Msg>, kind: Option<Kind>, label: str, icon: str) {
+    let on = s.section == kind
+    let name = ink(mut v, if on { INK } else { INK_2 }, 13.5, F_MEDIUM)
+    let num = ink(mut v, if on { INK_2 } else { INK_3 }, 12.0, F_TEXT)
+    let art = s.art.side
+    let n = s.count(kind)
+    pool(mut v, label, SIDE_W - 16.0, 31.0, on, s.pane is .Sections || s.pane is .List, art, ui.Insets.xy(9.0, 0.0), 9.0) { mut v =>
+        symbol(mut v, "i", icon, 15.0, if on { RED_LIGHT } else { INK_3 })
+        line(mut v, "t", label, 17.0, name)
+        v.text("n", "$n", num)
+    }
+    v.on_click(.Section(kind))
+}
+
+fn draw_middle(s: State, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { pad: ui.Insets.all(6.0), clip_children: true })
+    v.col("middle", ui.Box { h: .Fill, style: st }) { mut v =>
+        if s.peek is .Some(p) {
+            draw_peek(s, p, mut v)
+        } else if s.found.is_empty() {
+            draw_empty(s, mut v)
+        } else {
+            draw_list(s, mut v)
+        }
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Wheel { dy, .. } => .Send(.Scroll(dy))
+            _ => .Pass
+        }
+    }
+}
+
+fn draw_empty(s: State, mut v: ui.View<Msg>) {
+    let big = v.style(ui.Style { color: .Some(color(INK_2, 1.0)), font: ui.Font.aligned(15.0, F_MEDIUM, .Center) })
+    let small = v.style(ui.Style { color: .Some(color(INK_3, 1.0)), font: ui.Font.aligned(12.5, F_TEXT, .Center) })
+    let (title, hint) = if s.bad_query {
+        ("That pattern isn't complete", "Check the brackets, or switch the search mode in Settings.")
+    } else if s.access is .Deny {
+        ("BloodTrails can't read the clipboard", "Allow it in System Settings, under Privacy & Security.")
+    } else if !s.query.is_empty() {
+        ("Nothing matches", "Try fewer letters, or another section.")
+    } else if s.section is .None {
+        ("No trail yet", "Copy something and it shows up here.")
+    } else {
+        ("Nothing of this kind yet", "Copy something and it shows up here.")
+    }
+    v.col("empty", ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+        symbol(mut v, "i", "drop", 30.0, INK_3)
+        v.text("a", title, big)
+        v.text("b", hint, small)
+    }
+}
+
+fn draw_list(s: State, mut v: ui.View<Msg>) {
+    let at = s.list.shown()
+    let clip_st = v.style(ui.Style { clip_children: true })
+    v.list("list", ui.Box { h: .Fill, style: clip_st }, at) { mut v =>
+        for r in at.first..at.end {
+            v.col_ix(r, ui.Box { h: .Fixed(row_h(s.rows[r])) }) { mut v =>
+                match s.rows[r] {
+                    .Head(day) => heading(mut v, "h", day.label())
+                    .Item(i) => draw_item(s, i, mut v)
+                    .Cells { at: first, n } => {
+                        v.row("cells", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+                            for i in first..first + n { draw_cell(s, i, mut v) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn thumb_of(s: State, id: i64) -> Option<Thumb> {
+    for t in s.thumbs { if t.id == id { return .Some(t) } }
+    .None
+}
+
+/// The size that fits a picture inside \`w\` by \`h\` without stretching it.
+fn fit(t: Thumb, w: f32, h: f32) -> ui.Size {
+    let k = std.num.min<f32>(w / t.w, h / t.h)
+    let r = if k > 1.0 { 1.0 } else { k }
+    ui.Size { w: t.w * r, h: t.h * r }
+}
+
+/// What stands for the clip: its color, its picture or the icon of its kind.
+fn draw_badge(s: State, c: Clip, on: bool, mut v: ui.View<Msg>) {
+    let swatch: Option<u32> = if c.kind is .Color { parse_color(c.body.trim()) } else { .None }
+    let box = v.style(ui.Style {
+        radius: 7.0, clip_children: true, border_w: if swatch is .Some(_) { 1.0 } else { 0.0 }, border: .Some(veil(0.25))
+        bg: .Some(match swatch { .Some(rgb) => color(rgb, 1.0), .None => veil(0.09) })
+    })
+    v.row("badge", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), style: box, align: .Center, justify: .Center }) { mut v =>
+        if swatch is .Some(_) { return }
+        match thumb_of(s, c.id) {
+            .Some(t) => v.image("p", fit(t, 32.0, 32.0), t.image)
+            .None => symbol(mut v, "i", c.kind.icon(), 16.0, if on { RED_LIGHT } else { INK_3 })
+        }
+    }
+}
+
+fn draw_item(s: State, at: u64, mut v: ui.View<Msg>) {
+    let c: view Clip = s.clips[s.found[at]]
+    let on = at == s.sel
+    let title = ink(mut v, INK, 13.5, if c.kind is .Code { F_CODE } else { F_TITLE })
+    let faint = if on { INK_2 } else { INK_3 }
+    let sub = ink(mut v, faint, 12.0, F_TEXT)
+    let key = ink(mut v, faint, 12.0, F_TEXT)
+    pool(mut v, "item", MID_W - 12.0, ITEM_H - 3.0, on, s.pane is .List, s.art.row, ui.Insets.xy(9.0, 0.0), 11.0) { mut v =>
+        draw_badge(s, c, on, mut v)
+        v.col("text", ui.Box { gap: 1.0 }) { mut v =>
+            line(mut v, "a", c.title, 19.0, title)
+            line(mut v, "b", about(c, s.now), 16.0, sub)
+        }
+        pin_button(s, at, 14.0, mut v)
+        // Keeps the pins in one line where the shortcuts run out.
+        v.text_box("k", if at < 9 { "⌘${at + 1}" } else { "" }, .Fixed(22.0), .Fixed(16.0), key)
+    }
+    on_pick(s, mut v, at)
+}
+
+/// Pins and unpins the clip of a row. Always there on a pinned clip; on others only while the row is
+/// selected or under the pointer. Its room is kept either way, so nothing moves.
+fn pin_button(s: State, at: u64, size: f32, mut v: ui.View<Msg>) {
+    let c: view Clip = s.clips[s.found[at]]
+    let pinned = c.is_pinned()
+    let side: ui.Sizing = .Fixed(size + 10.0)
+    if !pinned && at != s.sel && s.hover != .Some(at) {
+        v.spacer("pin", side, side)
+        return
+    }
+    let box = v.style(ui.Style { pad: ui.Insets.all(5.0), radius: 7.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(color(RED, 0.4)) })
+    let id = c.id
+    v.row("pin", ui.Box { w: side, h: side, style: box }) { mut v =>
+        v.describe(0, if pinned { "Unpin" } else { "Pin" })
+        symbol(mut v, "i", if pinned { "pin.fill" } else { "pin" }, size, if pinned { RED_LIGHT } else { INK_2 })
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button, .. } => if button is .Left { .Send(.PinClip(id)) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+fn about(c: Clip, now: i64) -> str {
+    let out = c.app_name.clone()
+    if !out.is_empty() { out.push("  ·  ") }
+    out.push(ago(c.last_at, now))
+    if c.copies > 1 { out.push("  ·  copied ${c.copies} times") }
+    out
+}
+
+/// A wheel turn over a row stops at the row, so the row passes it on to the list.
+fn on_pick(s: State, mut v: ui.View<Msg>, at: u64) {
+    let here = s.hover == .Some(at)
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button, .. } => if button is .Left { .Send(.Pick { at, alt: e.mods.opt, plain: e.mods.opt && e.mods.shift }) } else { .Pass }
+            .Wheel { dy, .. } => .Send(.Scroll(dy))
+            .Move => if here { .Pass } else { .Send(.Hover(at)) }
+            .Leave => .Send(.Unhover(at))
+            _ => .Pass
+        }
+    }
+}
+
+fn draw_cell(s: State, at: u64, mut v: ui.View<Msg>) {
+    let c: view Clip = s.clips[s.found[at]]
+    let on = at == s.sel
+    let w = (MID_W - 12.0 - 12.0) / COLS.to_f32()
+    let h = CELL_H - 6.0
+    let st = v.style(ui.Style {
+        radius: 10.0, clip_children: true, border_w: 1.0
+        border: .Some(if on { ui.Color.clear() } else { color(RED, 0.16) })
+        bg: .Some(if on { ui.Color.clear() } else { color(GROUND, 0.35) })
+        hover_bg: .Some(if on { ui.Color.clear() } else { color(RED, 0.10) })
+    })
+    let sub = ink(mut v, if on { INK_2 } else { INK_3 }, 12.0, F_TEXT)
+    v.stack_ix(at, ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) { mut v =>
+      if on { paint(mut v, "ring", s.art.cell, 0.0, 0.0, w, h) }
+      v.col("in", ui.Box { h: .Fill }) { mut v =>
+        draw_face(s, c, w - 2.0, h - 28.0, mut v)
+        let foot = v.style(ui.Style { pad: ui.Insets { left: 9.0, top: 0.0, right: 4.0, bottom: 2.0, specified: true } })
+        v.row("foot", ui.Box { h: .Fixed(26.0), gap: 6.0, align: .Center, style: foot }) { mut v =>
+            symbol(mut v, "i", c.kind.icon(), 11.0, if on { RED_LIGHT } else { INK_3 })
+            line(mut v, "t", if c.kind is .Image { c.title.clone() } else { "${ago(c.last_at, s.now)}" }, 15.0, sub)
+            if at < 9 { v.text("k", "⌘${at + 1}", sub) }
+            pin_button(s, at, 12.0, mut v)
+        }
+      }
+    }
+    on_pick(s, mut v, at)
+}
+
+fn draw_face(s: State, c: Clip, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let swatch: Option<u32> = if c.kind is .Color { parse_color(c.body.trim()) } else { .None }
+    if swatch is .Some(rgb) {
+        let light = (rgb >> 16 & 255) * 3 + (rgb >> 8 & 255) * 6 + (rgb & 255) > 1500
+        let st = v.style(ui.Style { bg: .Some(color(rgb, 1.0)) })
+        let tx = v.style(ui.Style { color: .Some(color(if light { 0 } else { WHITE }, 0.9)), font: ui.Font.aligned(13.0, F_CODE, .Center) })
+        v.col("face", ui.Box { h: .Fixed(h), style: st, align: .Center, justify: .Center }) { mut v => v.text("t", c.title, tx) }
+        return
+    }
+    if thumb_of(s, c.id) is .Some(t) {
+        v.col("face", ui.Box { h: .Fixed(h), align: .Center, justify: .Center }) { mut v => v.image("p", fit(t, w, h), t.image) }
+        return
+    }
+    let pad = v.style(ui.Style { pad: ui.Insets.all(9.0), clip_children: true })
+    let tx = ink(mut v, INK, 12.5, if c.kind is .Code { F_CODE } else { F_TEXT })
+    let cut = c.body[..c.body.floor_char_boundary(std.num.min(c.body.len(), 220))].clone()
+    v.col("face", ui.Box { h: .Fixed(h), style: pad }) { mut v => v.text_box("t", if c.kind is .File { c.title.clone() } else { cut }, .Fill, .Fixed(h - 18.0), tx) }
+}
+
+fn draw_peek(s: State, p: Peek, mut v: ui.View<Msg>) {
+    let found: Option<u64> = .None
+    for i in 0..s.clips.len() { if s.clips[i].id == p.id { found = .Some(i) } }
+    let .Some(ix) = found else { return }
+    let c: view Clip = s.clips[ix]
+    let pad = v.style(ui.Style { pad: ui.Insets.all(10.0) })
+    let body = v.style(ui.Style { pad: ui.Insets.all(12.0), radius: 10.0, bg: .Some(color(0, 0.25)) })
+    let tx = v.style(ui.Style {
+        color: .Some(color(INK, 1.0))
+        font: ui.Font { line_height: 18.0, ..ui.Font.sized(12.5, if c.kind is .Code { F_CODE } else { F_TEXT }) }
+    })
+    let sub = ink(mut v, INK_3, 11.5, F_TEXT)
+    v.col("peek", ui.Box { h: .Fill, gap: 8.0, style: pad }) { mut v =>
+        if p.image is .Some(t) {
+            v.col("pic", ui.Box { h: .Fill, align: .Center, justify: .Center, style: body }) { mut v =>
+                v.image("p", fit(t, MID_W - 60.0, s.list_h() - 80.0), t.image)
+            }
+        } else {
+            v.scroll("text", ui.Box { h: .Fill, style: body }) { mut v => v.text("t", p.text, tx) }
+        }
+        v.row("about", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            line(mut v, "a", "${c.kind.label()}  ·  ${about(c, s.now)}", 16.0, sub)
+            if c.kind is .Link | .File { v.text("o", "⌘O Open", sub) }
+            v.text("b", "Space to close", sub)
+        }
+    }
+}
+
+const PIN_W: f32 = PINS_W - 16.0
+
+fn draw_pins(s: State, mut v: ui.View<Msg>) {
+    let side = v.style(ui.Style { pad: ui.Insets.all(8.0), bg: .Some(color(0, 0.16)) })
+    v.col("pins", ui.Box { w: .Fixed(PINS_W), h: .Fill, gap: 6.0, style: side }) { mut v =>
+        if s.naming is .Some(n) {
+            draw_naming(s, n, mut v)
+        } else if s.moving is .Some(_) {
+            draw_places(s, mut v)
+        } else {
+            draw_tabs(s, mut v)
+            v.scroll("list", ui.Box { h: .Fill, gap: 2.0 }) { mut v => draw_shelves(s, mut v) }
+        }
+    }
+}
+
+/// How wide a tab with this label is. The font gives every letter the same width.
+fn tab_w(label: str) -> f32 {
+    let n: u64 = 0
+    for _c in label.chars() { n += 1 }
+    n.to_f32() * 6.5 + 16.0
+}
+
+/// The group tabs, wrapped over as many lines as they need.
+fn draw_tabs(s: State, mut v: ui.View<Msg>) {
+    let names: Vec<(PinTab, str)> = [(.All, "All")]
+    for shelf in s.shelves() { names.push((shelf.tab, shelf.label.clone())) }
+    let i: u64 = 0
+    let row: u64 = 0
+    while i <= names.len() {
+        let used: f32 = 0.0
+        let end = i
+        while end <= names.len() {
+            let w = if end < names.len() { tab_w(names[end].1) } else { 24.0 }
+            if used + w > PIN_W && end > i { break }
+            used += w + 4.0
+            end += 1
+        }
+        v.row_at("tabs", row, ui.Box { gap: 4.0 }) { mut v =>
+            for k in i..end {
+                if k < names.len() {
+                    tab(mut v, names[k].1, names[k].1, tab_w(names[k].1), s.pin_tab == names[k].0, .PinTab(names[k].0))
+                } else {
+                    tab(mut v, "+new", "+", 24.0, false, .NewGroup { clip: .None })
+                }
+            }
+        }
+        i = end
+        row += 1
+    }
+}
+
+fn tab(mut v: ui.View<Msg>, key: str, label: str, w: f32, on: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        corners: .Capsule, border_w: 1.0
+        border: .Some(if on { color(RED_LIGHT, 0.55) } else { color(RED, 0.34) })
+        bg: .Some(if on { color(0xa3122a, 0.92) } else { color(0x3a0a12, 0.45) })
+        hover_bg: .Some(if on { color(RED, 0.95) } else { color(0x7a1020, 0.6) })
+        color: .Some(color(if on { INK } else { INK_2 }, 1.0)), font: ui.Font.aligned(11.5, F_MEDIUM, .Center)
+    })
+    v.button_box(key, label, .Fixed(w), .Fixed(21.0), st, move msg)
+}
+
+fn draw_shelves(s: State, mut v: ui.View<Msg>) {
+    let hint = v.style(ui.Style { color: .Some(color(INK_3, 1.0)), pad: ui.Insets.xy(9.0, 4.0), font: ui.Font { line_height: 17.0, ..ui.Font.sized(12.0, F_TEXT) } })
+    let all = s.pin_tab is .All
+    let shown: u64 = 0
+    for shelf in s.shelves() {
+        if !all && shelf.tab != s.pin_tab || all && shelf.items.is_empty() { continue }
+        shelf_head(shelf, all, mut v)
+        let n = if all { std.num.min(shelf.items.len(), PINS_EACH) } else { shelf.items.len() }
+        for i in 0..n {
+            draw_pin(s, shelf.items[i], shown, mut v)
+            shown += 1
+        }
+        if shelf.items.is_empty() { v.text("empty", "Nothing here yet. Select a clip and press ⌘K to add it.", hint) }
+    }
+    if all && shown == 0 { v.text("hint", "Press ⌥P on anything you want to keep, or ⌘K to put it in a group.", hint) }
+}
+
+/// A group's name. On the first tab it also says how many pins didn't fit; on its own tab, a group
+/// of the user's can be renamed and deleted here.
+fn shelf_head(shelf: Shelf, all: bool, mut v: ui.View<Msg>) {
+    let name = ink(mut v, CLOT, 13.5, F_HEAD)
+    let more = ink(mut v, INK_3, 11.0, F_TEXT)
+    let st = v.style(ui.Style { pad: ui.Insets.xy(9.0, 0.0), radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(if all { color(RED, 0.10) } else { ui.Color.clear() }) })
+    v.row(shelf.label, ui.Box { h: .Fixed(26.0), gap: 2.0, align: .Center, style: st }) { mut v =>
+        line(mut v, "t", shelf.label, 17.0, name)
+        if all {
+            if shelf.items.len() > PINS_EACH { v.text("n", "+${shelf.items.len() - PINS_EACH}", more) }
+        } else if shelf.tab is .Group(id) {
+            tool(mut v, "rename", "pencil", "Rename group", .RenameGroup(id))
+            tool(mut v, "drop", "trash", "Delete group, keep its pins", .DropGroup(id))
+        }
+    }
+    if all { v.on_click(.PinTab(shelf.tab)) }
+}
+
+fn draw_naming(s: State, n: Naming, mut v: ui.View<Msg>) {
+    let field = v.style(ui.Style {
+        radius: 7.0, bg: .Some(color(0, 0.35)), border_w: 1.0, border: .Some(color(RED, 0.5)), pad: ui.Insets.xy(9.0, 5.0)
+        color: .Some(color(INK, 1.0)), caret_ink: .Some(color(RED_LIGHT, 1.0)), font: ui.Font.sized(13.0, F_TEXT)
+    })
+    v.col("naming", ui.Box { gap: 8.0 }) { mut v =>
+        heading(mut v, "h", if n is .Rename(_) { "Rename group" } else { "New group" })
+        v.field("name", "Name", s.group_name, ui.FieldSpec { style: field, h: .Fixed(30.0) }) { move t => .GroupName(move t) }
+        v.on_key(.Enter, ui.Mods {}, .NameDone)
+        v.on_key(.Escape, ui.Mods {}, .Escape)
+        v.row("do", ui.Box { gap: 6.0 }) { mut v =>
+            pill(mut v, "ok", "Save", true, .NameDone)
+            pill(mut v, "no", "Cancel", false, .Escape)
+        }
+    }
+}
+
+/// Where should this clip go? Arrow keys and Enter work here too.
+fn draw_places(s: State, mut v: ui.View<Msg>) {
+    let hint = v.style(ui.Style { color: .Some(color(INK_3, 1.0)), pad: ui.Insets.xy(9.0, 0.0), font: ui.Font.sized(11.0, F_TEXT) })
+    heading(mut v, "h", "Put in group")
+    v.scroll("places", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+        for i in 0..s.places() {
+            let on = i == s.move_sel
+            let name = ink(mut v, if on { INK } else { INK_2 }, 12.5, F_MEDIUM)
+            let (icon, label) = if i == 0 { ("square.grid.2x2", "By type") } else if i <= s.groups.len() { ("drop.fill", s.groups[i - 1].name.clone()) } else { ("plus", "New group") }
+            v.col_ix(i, ui.Box {}) { mut v =>
+                pool(mut v, "place", PIN_W, 31.0, on, true, s.art.side, ui.Insets.xy(9.0, 0.0), 8.0) { mut v =>
+                    symbol(mut v, "i", icon, 13.0, if on { RED_LIGHT } else { INK_3 })
+                    line(mut v, "t", label, 17.0, name)
+                }
+                v.on_click(.PutIn(i.to_i64()))
+            }
+        }
+    }
+    v.text("esc", "↵ Choose   esc Cancel", hint)
+}
+
+/// A web address without the part they all share, which would fill a narrow row.
+fn bare_link(t: str) -> str {
+    for start in ["https://www.", "http://www.", "https://", "http://"] {
+        if t.starts_with(start) { return t[start.len()..].clone() }
+    }
+    t.clone()
+}
+
+fn draw_pin(s: State, ix: u64, at: u64, mut v: ui.View<Msg>) {
+    let c: view Clip = s.clips[ix]
+    let on = s.pane is .Pins && at == s.pin_sel
+    let name = ink(mut v, if on { INK } else { INK_2 }, 13.0, F_MEDIUM)
+    let key = ink(mut v, if on { INK_2 } else { INK_3 }, 11.5, F_TEXT)
+    let swatch: Option<u32> = if c.kind is .Color { parse_color(c.body.trim()) } else { .None }
+    pool(mut v, "pin ${c.id}", PIN_W, 30.0, on, true, s.art.side, ui.Insets.xy(9.0, 0.0), 8.0) { mut v =>
+        if swatch is .Some(rgb) {
+            let dot = v.style(ui.Style { corners: .Capsule, bg: .Some(color(rgb, 1.0)), border_w: 1.0, border: .Some(veil(0.25)) })
+            v.rect("i", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: dot })
+        } else {
+            symbol(mut v, "i", if c.kind is .Text && c.group == 0 { "pin.fill" } else { c.kind.icon() }, 13.0, if on { RED_LIGHT } else { INK_3 })
+        }
+        line(mut v, "t", bare_link(c.title), 17.0, name)
+        v.text("k", "⌥${c.pin}", key)
+    }
+    let id = c.id
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button, .. } => if button is .Left { .Send(.PickPin { id, alt: e.mods.opt, plain: e.mods.opt && e.mods.shift }) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+fn draw_footer(s: State, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { pad: ui.Insets.xy(18.0, 0.0), bg: .Some(if s.confirm { color(RED, 0.3) } else { ui.Color.clear() }) })
+    let st = ink(mut v, INK_3, 12.0, F_TEXT)
+    let loud = ink(mut v, INK, 12.0, F_MEDIUM)
+    v.row("foot", ui.Box { h: .Fixed(FOOT_H), style: bar, gap: 18.0, align: .Center }) { mut v =>
+        if s.confirm {
+            line(mut v, "ask", "Delete the whole trail, pins included?", 16.0, loud)
+            v.text("yes", "↵ Delete everything", loud)
+            v.text("no", "esc Keep it", loud)
+            return
+        }
+        if !s.notice.is_empty() {
+            line(mut v, "note", s.notice, 16.0, loud)
+            return
+        }
+        let (enter, alt) = if s.settings.auto_paste { ("Paste", "Copy") } else { ("Copy", "Paste") }
+        v.text("f1", "↵ $enter", st)
+        v.text("f2", "⌥↵ $alt", st)
+        v.text("f3", "⌥⇧↵ Paste plain", st)
+        v.space()
+        v.text("f4", "space Preview", st)
+        v.text("f5", "⌥P Pin", st)
+        v.text("f7", "⌘K Group", st)
+        v.text("f6", "⌥⌫ Delete", st)
+    }
+}

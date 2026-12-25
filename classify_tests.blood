@@ -1,0 +1,52 @@
+namespace trails
+
+test "colors" {
+    assert parse_color("#DC1F3A") == .Some(0xdc1f3a)
+    assert parse_color("#f0a") == .Some(0xff00aa)
+    assert parse_color("#11223344") == .Some(0x112233)
+    assert parse_color("rgb(220, 31, 58)") == .Some(0xdc1f3a)
+    assert parse_color("rgba(0 0 0 / 0.5)") == .Some(0)
+    assert parse_color("hsl(0, 100%, 50%)") == .Some(0xff0000)
+    assert parse_color("hsl(240deg 100% 50%)") == .Some(0x0000ff)
+}
+
+test "things that only look like colors" {
+    for t in ["#12", "#ggg", "#12345", "rgb(1, 2)", "rgb(300, 0, 0)", "rgb(a, b, c)", "#fff is white", "hsl(400, 1%, 1%)"] {
+        assert parse_color(t) is .None
+    }
+}
+
+test "links" {
+    for t in ["https://github.com/anomalyco/blood", " http://a.b \n", "www.example.com", "me@example.com", "mailto:a@b.co"] {
+        assert classify(t, "") is .Link
+    }
+    for t in ["see https://a.b for more", "https://", "me@home", "@handle", "a@b@c.d", "example.com"] {
+        assert classify(t, "") is .Text
+    }
+}
+
+test "code" {
+    assert classify("fn main() -> u8 {\n    let x = 1;\n    x\n}", "") is .Code
+    assert classify("SELECT id, name FROM users WHERE id = 1;", "com.googlecode.iterm2") is .Code
+    assert classify("{\"name\": \"blood\", \"stars\": 12}", "") is .Code
+    assert classify("const f = (a) => a + 1;\nexport default f;", "") is .Code
+    assert classify("git commit -m \"x\" && git push", "com.apple.Terminal") is .Code
+}
+
+test "prose stays text" {
+    for t in [
+        "Standup moved to 11:30, same room", "Let me know; I can return it later.",
+        "Shopping:\n  eggs\n  milk\n  bread", "He said: import duties are up (again).", "a -> b",
+    ] {
+        assert classify(t, "com.tinyspeck.slackmacgap") is .Text
+    }
+}
+
+test "titles are one short line" {
+    assert one_line("  a\n\n  b\tc ") == "a b c"
+    let long = ""
+    for _i in 0..400 { long.push("é") }
+    assert one_line(long).len() == 160 * 2 + 3
+    assert files_title("/tmp/a.txt") == "a.txt"
+    assert files_title("/tmp/a.txt\n/tmp/b/\n/c") == "a.txt and 2 more"
+}

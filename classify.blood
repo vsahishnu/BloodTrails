@@ -1,0 +1,155 @@
+/// Decides what a piece of copied text is.
+namespace trails
+
+/// Editors and terminals: text copied from them is likelier to be code.
+const CODE_APPS: [str; 14] = [
+    "com.microsoft.VSCode", "dev.zed.Zed", "com.apple.dt.Xcode", "com.sublimetext.4",
+    "com.googlecode.iterm2", "com.apple.Terminal", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
+    "net.kovidgoyal.kitty", "com.jetbrains.intellij", "com.jetbrains.pycharm", "com.todesktop.230313mzl4w4u92",
+    "org.vim.MacVim", "com.github.wez.wezterm",
+]
+
+const CODE_WORDS: [str; 32] = [
+    "fn ", "func ", "function ", "def ", "class ", "struct ", "enum ", "impl ", "const ", "let ", "var ",
+    "import ", "#include", "return ", "public ", "private ", "async ", "await ", "SELECT ", "INSERT INTO",
+    "UPDATE ", "CREATE TABLE", "#!/", "sudo ", "npm ", "git ", "curl ", "docker ", "elif ", "namespace ",
+    "package ", "</",
+]
+
+const CODE_MARKS: [str; 12] = ["=>", "->", "::", "();", ") {", "){", "==", "!=", "&&", "||", "+=", "$${"]
+
+pub fn classify(text: str, app_id: str) -> Kind {
+    let t = text.trim()
+    if parse_color(t) is .Some(_) { return .Color }
+    if is_link(t) { return .Link }
+    if code_score(t, app_id) >= 4 { return .Code }
+    .Text
+}
+
+/// One address with nothing around it.
+fn is_link(t: str) -> bool {
+    if t.len() < 4 || t.len() > 4096 { return false }
+    let raw: [u8] = t
+    for b in raw {
+        if b <= ' ' { return false }
+    }
+    let low = std.text.ascii_lower_str(t)
+    for scheme in ["https://", "http://", "ftp://", "mailto:", "file://"] {
+        if low.starts_with(scheme) { return low.len() > scheme.len() }
+    }
+    if low.starts_with("www.") { return low.len() > 6 }
+    is_email(low)
+}
+
+fn is_email(t: str) -> bool {
+    let parts = t.split("@")
+    if parts.len() != 2 || parts[0].is_empty() { return false }
+    let raw: [u8] = t
+    for b in raw {
+        if !(std.text.is_ascii_alnum(b) || b == '.' || b == '_' || b == '-' || b == '+' || b == '@') { return false }
+    }
+    let host: str = parts[1]
+    host.contains(".") && !host.starts_with(".") && !host.ends_with(".")
+}
+
+pub fn listed(names: [str], name: str) -> bool {
+    for n in names {
+        if n.eq(name) { return true }
+    }
+    false
+}
+
+fn code_score(t: str, app_id: str) -> u64 {
+    if t.len() < 3 { return 0 }
+    // Enough of a long paste to judge it by.
+    let head = t[..t.floor_char_boundary(std.num.min(t.len(), 6000))]
+    let score: u64 = 0
+    for w in CODE_WORDS {
+        if head.starts_with(w) || head.contains("\n$w") || head.contains(" $w") && !(w.ends_with(" ")) { score += 2 }
+    }
+    for m in CODE_MARKS {
+        if head.contains(m) { score += 1 }
+    }
+    let lines: u64 = 0
+    let ended: u64 = 0
+    let indented: u64 = 0
+    for line in head.lines() {
+        let s = line.trim()
+        if s.is_empty() { continue }
+        lines += 1
+        if s.ends_with(";") || s.ends_with("{") || s.ends_with("}") || s.ends_with("},") || s.ends_with(":") && line.starts_with("  ") { ended += 1 }
+        if line.starts_with("  ") || line.starts_with("\t") { indented += 1 }
+    }
+    if ended > 0 && ended * 3 >= lines { score += 2 }
+    if lines > 2 && indented * 3 >= lines { score += 1 }
+    if (head.starts_with("{") && head.ends_with("}") || head.starts_with("[") && head.ends_with("]")) && head.contains("\"") { score += 3 }
+    if score > 0 && listed(CODE_APPS, app_id) { score += 2 }
+    score
+}
+
+/// The color `t` spells, as `0xRRGGBB`: `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb(..)` or `hsl(..)`.
+pub fn parse_color(t: str) -> Option<u32> {
+    if t.len() < 4 || t.len() > 40 { return .None }
+    if t.starts_with("#") { return parse_hex(t) }
+    let low = std.text.ascii_lower_str(t)
+    if !low.ends_with(")") { return .None }
+    let nums = color_args(low)
+    if low.starts_with("rgb(") || low.starts_with("rgba(") {
+        if nums.len() < 3 || nums.len() > 4 { return .None }
+        if nums[0] > 255.0 || nums[1] > 255.0 || nums[2] > 255.0 { return .None }
+        return .Some(pack_rgb(nums[0] / 255.0, nums[1] / 255.0, nums[2] / 255.0))
+    }
+    if low.starts_with("hsl(") || low.starts_with("hsla(") {
+        if nums.len() < 3 || nums.len() > 4 { return .None }
+        if nums[0] > 360.0 || nums[1] > 100.0 || nums[2] > 100.0 { return .None }
+        return .Some(hsl(nums[0], nums[1] / 100.0, nums[2] / 100.0))
+    }
+    .None
+}
+
+fn parse_hex(t: str) -> Option<u32> {
+    let n = t.len() - 1
+    if n != 3 && n != 6 && n != 8 { return .None }
+    let v: u32 = 0
+    for i in 1..(if n == 3 { 4u64 } else { 7u64 }) {
+        let b = std.text.ascii_lower(t.byte(i))
+        if !std.text.is_ascii_hexdigit(b) { return .None }
+        let d: u32 = if b <= '9' { (b - '0').to_u32() } else { (b - 'a' + 10).to_u32() }
+        v = if n == 3 { v << 8 | d << 4 | d } else { v << 4 | d }
+    }
+    if n == 8 && !(std.text.is_ascii_hexdigit(t.byte(7)) && std.text.is_ascii_hexdigit(t.byte(8))) { return .None }
+    .Some(v)
+}
+
+/// The numbers between the brackets, or nothing when one isn't a number.
+fn color_args(low: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let open = low.find("(") ?? 0
+    let body: str = low[open + 1..low.len() - 1].clone()
+    let inner = body.replace(",", " ").replace("/", " ").replace("%", " ").replace("deg", " ")
+    for w in std.text.split_whitespace(inner) {
+        let x = std.num.parse_f64(w) ?? -1.0
+        if !(x >= 0.0) { return [] }
+        out.push(x)
+    }
+    out
+}
+
+fn pack_rgb(r: f64, g: f64, b: f64) -> u32 {
+    channel(r) << 16 | channel(g) << 8 | channel(b)
+}
+
+fn channel(x: f64) -> u32 { (x * 255.0 + 0.5).to_u32() }
+
+fn hsl(h: f64, s: f64, l: f64) -> u32 {
+    let a = s * (if l < 0.5 { l } else { 1.0 - l })
+    pack_rgb(hsl_part(h, a, l, 0.0), hsl_part(h, a, l, 8.0), hsl_part(h, a, l, 4.0))
+}
+
+fn hsl_part(h: f64, a: f64, l: f64, n: f64) -> f64 {
+    let k = n + h / 30.0
+    if k >= 12.0 { k -= 12.0 }
+    let lo = if k - 3.0 < 9.0 - k { k - 3.0 } else { 9.0 - k }
+    let m = if lo > 1.0 { 1.0 } else if lo < -1.0 { -1.0 } else { lo }
+    l - a * m
+}

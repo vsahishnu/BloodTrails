@@ -1,0 +1,258 @@
+/// The history on disk: `trails.db` for everything but images, which are PNG files beside it.
+namespace trails
+
+const GROUPS: str = """
+    ALTER TABLE clips ADD COLUMN grp INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE groups(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+    """
+
+const FIRST: str = """
+    CREATE TABLE clips(
+        id INTEGER PRIMARY KEY,
+        kind INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        app_name TEXT NOT NULL,
+        app_id TEXT NOT NULL,
+        first_at INTEGER NOT NULL,
+        last_at INTEGER NOT NULL,
+        copies INTEGER NOT NULL,
+        pin TEXT NOT NULL,
+        hash TEXT NOT NULL UNIQUE
+    );
+    CREATE INDEX clips_recent ON clips(last_at);
+    CREATE TABLE reps(clip_id INTEGER NOT NULL, slot INTEGER NOT NULL, data BLOB NOT NULL);
+    CREATE INDEX reps_clip ON reps(clip_id);
+    CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    """
+
+@derive(sql.Row)
+struct ClipRow {
+    id: i64
+    kind: i64
+    title: str
+    body: str
+    app_name: str
+    app_id: str
+    first_at: i64
+    last_at: i64
+    copies: i64
+    pin: str
+    hash: str
+    grp: i64
+}
+
+@derive(sql.Row)
+struct GroupRow { id: i64, name: str }
+
+@derive(sql.Row)
+struct RepRow { slot: i64, data: Vec<u8> }
+
+@derive(sql.Row)
+struct PairRow { key: str, value: str }
+
+@derive(sql.Row)
+struct GoneRow { id: i64, kind: i64, hash: str }
+
+/// A formatted version of a clip's text, by clipboard slot.
+pub struct Rep { pub slot: u64, pub data: Vec<u8> }
+
+pub fn store_open() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([
+        sql.Migration { version: 1, name: "first", up: FIRST }
+        sql.Migration { version: 2, name: "groups", up: GROUPS }
+    ])?
+}
+
+/// Folds SQLite's log into `trails.db`, so that the one file is complete for whoever syncs it.
+pub fn store_settle() needs { sql.sqlite.Sqlite } fails { sql.Error } {
+    let _ = sql.sqlite.Sqlite.wal_checkpoint_mode(.Truncate)?
+}
+
+pub fn image_path(dir: str, hash: str) -> str { "$dir/images/$hash.png" }
+
+/// Records `c`, or moves an equal clip back to the top. Returns its id.
+pub fn store_add(dir: str, c: Capture, now: i64) -> i64 needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    let hash = c.hash()
+    let old = sql.query_as<GoneRow>("SELECT id, kind, hash FROM clips WHERE hash = ?", [sql.text(hash)])?
+    if old.len() > 0 {
+        let id = old[0].id
+        let _ = sql.exec(
+            "UPDATE clips SET last_at = ?, copies = copies + 1, app_name = ?, app_id = ? WHERE id = ?",
+            [sql.int(now), sql.text(c.app_name), sql.text(c.app_id), sql.int(id)],
+        )?
+        return id
+    }
+    // The file comes first: a row must never point at an image that isn't there.
+    if c.kind is .Image { std.sys.Fs.write(image_path(dir, hash), c.png)? }
+    let ids = sql.query_as<GoneRow>(
+        "INSERT INTO clips(kind, title, body, app_name, app_id, first_at, last_at, copies, pin, hash) VALUES(?, ?, ?, ?, ?, ?, ?, 1, '', ?) RETURNING id, kind, hash",
+        [
+            sql.int(c.kind.tag()), sql.text(c.title), sql.text(c.body), sql.text(c.app_name), sql.text(c.app_id),
+            sql.int(now), sql.int(now), sql.text(hash),
+        ],
+    )?
+    let id = ids[0].id
+    add_rep(id, SLOT_RTF, c.rtf)?
+    add_rep(id, SLOT_HTML, c.html)?
+    id
+}
+
+fn add_rep(id: i64, slot: u64, data: Vec<u8>) needs { sql.Db } fails { sql.Error } {
+    if data.is_empty() { return }
+    let _ = sql.exec("INSERT INTO reps(clip_id, slot, data) VALUES(?, ?, ?)", [sql.int(id), sql.int(slot.to_i64()), sql.bytes(data)])?
+}
+
+/// Every clip, newest first.
+pub fn store_list() -> Vec<Clip> needs { sql.Db } fails { sql.Error } {
+    let rows = sql.query_as<ClipRow>(
+        "SELECT id, kind, title, substr(body, 1, ?) AS body, app_name, app_id, first_at, last_at, copies, pin, hash, grp FROM clips ORDER BY last_at DESC, id DESC",
+        [sql.int(BODY_PREVIEW)],
+    )?
+    let out: Vec<Clip> = []
+    for r in move rows {
+        out.push(Clip {
+            id: r.id, kind: kind_of_tag(r.kind), title: r.title, body: r.body, app_name: r.app_name, app_id: r.app_id
+            first_at: r.first_at, last_at: r.last_at, copies: r.copies, pin: r.pin, hash: r.hash, group: r.grp
+        })
+    }
+    out
+}
+
+/// The whole text of a clip.
+pub fn store_body(id: i64) -> str needs { sql.Db } fails { sql.Error } {
+    sql.scalar_opt<str>("SELECT body FROM clips WHERE id = ?", [sql.int(id)])? ?? ""
+}
+
+pub fn store_reps(id: i64) -> Vec<Rep> needs { sql.Db } fails { sql.Error } {
+    let rows = sql.query_as<RepRow>("SELECT slot, data FROM reps WHERE clip_id = ?", [sql.int(id)])?
+    let out: Vec<Rep> = []
+    for r in move rows { out.push(Rep { slot: r.slot.to_u64(), data: r.data }) }
+    out
+}
+
+/// Brings a clip to the top after it was used.
+pub fn store_touch(id: i64, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("UPDATE clips SET last_at = ? WHERE id = ?", [sql.int(now), sql.int(id)])?
+}
+
+/// Letters a pin can use. P is taken by the shortcut that pins.
+const PIN_KEYS: str = "ABCDEFGHIJKLMNOQRSTUVWXYZ"
+
+/// `wanted` if it can still be a pin's letter, else the first free one. Empty when all are taken.
+fn free_letter(wanted: str) -> str needs { sql.Db } fails { sql.Error } {
+    let order = "$wanted$PIN_KEYS"
+    for i in 0..order.len() {
+        let k: str = order[i..i + 1].clone()
+        if PIN_KEYS.contains(k) && sql.scalar<i64>("SELECT count(*) FROM clips WHERE pin = ?", [sql.text(k)])? == 0 { return k }
+    }
+    ""
+}
+
+fn pin_of(id: i64) -> str needs { sql.Db } fails { sql.Error } {
+    sql.scalar_opt<str>("SELECT pin FROM clips WHERE id = ?", [sql.int(id)])? ?? ""
+}
+
+/// Pins a clip into `group`, or unpins it. Returns the letter, empty when unpinned or when every
+/// letter is taken.
+pub fn store_toggle_pin(id: i64, group: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let next = if pin_of(id)?.is_empty() { free_letter("")? } else { "" }
+    let _ = sql.exec("UPDATE clips SET pin = ?, grp = ? WHERE id = ?", [sql.text(next), sql.int(if next.is_empty() { 0 } else { group }), sql.int(id)])?
+    next
+}
+
+/// Puts a clip in `group`, pinning it first if need be. False when no letter is left to pin it with.
+pub fn store_put_in(id: i64, group: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    if pin_of(id)?.is_empty() && store_toggle_pin(id, group)?.is_empty() { return false }
+    let _ = sql.exec("UPDATE clips SET grp = ? WHERE id = ?", [sql.int(group), sql.int(id)])?
+    true
+}
+
+pub fn store_groups() -> Vec<Group> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Group> = []
+    for r in move sql.query_as<GroupRow>("SELECT id, name FROM groups ORDER BY id", [])? { out.push(Group { id: r.id, name: r.name }) }
+    out
+}
+
+pub fn store_add_group(name: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let rows = sql.query_as<GroupRow>("INSERT INTO groups(name) VALUES(?) RETURNING id, name", [sql.text(name)])?
+    rows[0].id
+}
+
+pub fn store_rename_group(id: i64, name: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("UPDATE groups SET name = ? WHERE id = ?", [sql.text(name), sql.int(id)])?
+}
+
+/// Deletes a group. Its pins stay pinned and go back to being listed by kind.
+pub fn store_drop_group(id: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("UPDATE clips SET grp = 0 WHERE grp = ?", [sql.int(id)])?
+    let _ = sql.exec("DELETE FROM groups WHERE id = ?", [sql.int(id)])?
+}
+
+/// When and how often an imported clip was copied, and its letter if it was pinned.
+pub struct Past { pub first_at: i64, pub last_at: i64, pub copies: i64, pub pin: str = "" }
+
+/// Adds a clip with its own past. One that is already here keeps its place unless the import is
+/// newer. Returns whether it was new.
+pub fn store_import(dir: str, c: Capture, p: Past) -> bool needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    let before = sql.scalar<i64>("SELECT count(*) FROM clips WHERE hash = ?", [sql.text(c.hash())])?
+    let id: i64 = if before > 0 { sql.scalar<i64>("SELECT id FROM clips WHERE hash = ?", [sql.text(c.hash())])? } else { store_add(dir, c, p.last_at)? }
+    let _ = sql.exec(
+        "UPDATE clips SET first_at = min(first_at, ?), last_at = max(last_at, ?), copies = max(copies, ?) WHERE id = ?",
+        [sql.int(p.first_at), sql.int(p.last_at), sql.int(p.copies), sql.int(id)],
+    )?
+    if !p.pin.is_empty() && pin_of(id)?.is_empty() {
+        let _ = sql.exec("UPDATE clips SET pin = ? WHERE id = ?", [sql.text(free_letter(std.text.ascii_upper_str(p.pin))?), sql.int(id)])?
+    }
+    before == 0
+}
+
+pub fn store_remove(dir: str, id: i64) needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    drop_rows(dir, sql.query_as<GoneRow>("SELECT id, kind, hash FROM clips WHERE id = ?", [sql.int(id)])?)?
+}
+
+/// Empties the history. Pinned clips stay unless `pinned` is set.
+pub fn store_clear(dir: str, pinned: bool) needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    let rows = sql.query_as<GoneRow>("SELECT id, kind, hash FROM clips WHERE pin = '' OR ? = 1", [sql.int(if pinned { 1 } else { 0 })])?
+    drop_rows(dir, rows)?
+}
+
+/// Drops the oldest unpinned clips beyond `keep`.
+pub fn store_trim(dir: str, keep: u64) needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    let rows = sql.query_as<GoneRow>(
+        "SELECT id, kind, hash FROM clips WHERE pin = '' ORDER BY last_at DESC, id DESC LIMIT -1 OFFSET ?",
+        [sql.int(keep.to_i64())],
+    )?
+    drop_rows(dir, rows)?
+}
+
+fn drop_rows(dir: str, rows: Vec<GoneRow>) needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    if rows.is_empty() { return }
+    sql.tx_write(|mut tx: sql.Tx| {
+        for r in rows {
+            let _ = tx.exec(sql"DELETE FROM reps WHERE clip_id = ${r.id}")?
+            let _ = tx.exec(sql"DELETE FROM clips WHERE id = ${r.id}")?
+        }
+    })?
+    for r in rows {
+        if kind_of_tag(r.kind) is .Image {
+            // Succeeds when the file is already gone.
+            std.sys.Fs.remove_tree(image_path(dir, r.hash))?
+        }
+    }
+}
+
+pub fn store_settings() -> Settings needs { sql.Db } fails { sql.Error } {
+    let s = Settings {}
+    for p in sql.query_as<PairRow>("SELECT key, value FROM settings", [])? { s.apply(p.key, p.value) }
+    s
+}
+
+pub fn store_save_settings(s: Settings) needs { sql.Db } fails { sql.Error } {
+    let pairs = s.pairs()
+    sql.tx_write(|mut tx: sql.Tx| {
+        for p in pairs {
+            let _ = tx.exec(sql"INSERT INTO settings(key, value) VALUES(${p.0}, ${p.1}) ON CONFLICT(key) DO UPDATE SET value = excluded.value")?
+        }
+    })?
+}

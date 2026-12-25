@@ -1,0 +1,146 @@
+namespace trails
+
+fn said(body: str) -> Capture { Capture { kind: .Text, title: one_line(body), body: body.clone(), app_name: "Notes", app_id: "com.apple.Notes" } }
+
+fn titles(xs: Vec<Clip>) -> str {
+    let out = ""
+    for c in xs { out.push(c.title); out.push(" ") }
+    out
+}
+
+test "copying the same thing again moves it up instead of repeating it" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.MemFs } {
+        store_open()?
+        let a = store_add("d", said("a"), 1)?
+        let _ = store_add("d", said("b"), 2)?
+        assert store_add("d", said("a"), 3)? == a
+        let all = store_list()?
+        assert titles(all) == "a b "
+        assert all[0].copies == 2 && all[0].first_at == 1 && all[0].last_at == 3
+    }
+}
+
+test "formatted versions are kept and removed with their clip" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.MemFs } {
+        store_open()?
+        let id = store_add("d", Capture { rtf: b"{rtf}", html: b"<b>x</b>", ..said("x") }, 1)?
+        let reps = store_reps(id)?
+        assert reps.len() == 2 && reps[0].slot == SLOT_RTF && reps[1].data == b"<b>x</b>"
+        store_remove("d", id)?
+        assert store_reps(id)?.is_empty() && store_list()?.is_empty()
+    }
+}
+
+test "long text is previewed in the list and whole when used" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.MemFs } {
+        store_open()?
+        let long = ""
+        for _i in 0..5000 { long.push("é") }
+        let id = store_add("d", said(long), 1)?
+        assert store_list()?[0].body.len() == 4096 * 2
+        assert store_body(id)? == long
+    }
+}
+
+test "images live in files that go when the clip does" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.MemFs } {
+        store_open()?
+        std.sys.Fs.make_dir_all("d/images")?
+        let shot = Capture { kind: .Image, title: "Image", body: "", png: b"PNG1" }
+        let path = image_path("d", shot.hash())
+        let id = store_add("d", shot, 1)?
+        assert std.sys.Fs.read(path)? == b"PNG1"
+        store_remove("d", id)?
+        assert !std.sys.Fs.exists(path)?
+    }
+}
+
+test "trimming drops the oldest and never a pin" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.MemFs } {
+        store_open()?
+        let first = store_add("d", said("a"), 1)?
+        for (at, t) in [(2i64, "b"), (3i64, "c"), (4i64, "d")] { let _ = store_add("d", said(t), at)? }
+        assert store_toggle_pin(first, 0)? == "A"
+        store_trim("d", 2)?
+        assert titles(store_list()?) == "d c a "
+        store_clear("d", false)?
+        assert titles(store_list()?) == "a "
+        store_clear("d", true)?
+        assert store_list()?.is_empty()
+    }
+}
+
+test "pin letters are unique, freed again, and never P" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.MemFs } {
+        store_open()?
+        let ids: Vec<i64> = []
+        for i in 0..26u64 { ids.push(store_add("d", said("t${i}"), i.to_i64())?) }
+        let seen = ""
+        for id in ids { seen.push(store_toggle_pin(id, 0)?) }
+        assert seen == "ABCDEFGHIJKLMNOQRSTUVWXYZ"
+        assert store_toggle_pin(ids[2], 0)? == ""
+        assert store_toggle_pin(ids[25], 0)? == "C"
+    }
+}
+
+test "groups hold pins and give them back" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.MemFs } {
+        store_open()?
+        let id = store_add("d", said("a"), 1)?
+        let g = store_add_group("Work")?
+        assert store_put_in(id, g)?
+        let c = store_list()?
+        assert c[0].pin == "A" && c[0].group == g
+        store_rename_group(g, "Home")?
+        assert store_groups()?[0].name == "Home"
+        store_drop_group(g)?
+        let after = store_list()?
+        assert store_groups()?.is_empty() && after[0].pin == "A" && after[0].group == 0
+        assert store_put_in(id, 9)? && store_toggle_pin(id, 9)? == ""
+        assert store_list()?[0].group == 0
+    }
+}
+
+test "an import keeps its dates, merges what is here and finds free letters" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.MemFs } {
+        store_open()?
+        let mine = store_add("d", said("mine"), 100)?
+        assert store_toggle_pin(mine, 0)? == "A"
+        assert store_import("d", said("old"), Past { first_at: 5, last_at: 50, copies: 4, pin: "b" })?
+        assert store_import("d", said("taken"), Past { first_at: 5, last_at: 40, copies: 1, pin: "a" })?
+        assert store_import("d", said("symbol"), Past { first_at: 5, last_at: 30, copies: 1, pin: "]" })?
+        assert !store_import("d", said("mine"), Past { first_at: 1, last_at: 60, copies: 9, pin: "z" })?
+        let all = store_list()?
+        assert titles(all) == "mine old taken symbol "
+        assert all[0].first_at == 1 && all[0].last_at == 100 && all[0].copies == 9 && all[0].pin == "A"
+        assert all[1].last_at == 50 && all[1].copies == 4 && all[1].pin == "B" && all[2].pin == "C" && all[3].pin == "D"
+    }
+}
+
+test "a history from the first version opens with its pins" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.MemFs } {
+        let _ = sql.migrate([sql.Migration { version: 1, name: "first", up: FIRST }])?
+        sql.exec_script("INSERT INTO clips(kind,title,body,app_name,app_id,first_at,last_at,copies,pin,hash) VALUES(0,'a','a','','',1,1,1,'A','h')")?
+        store_open()?
+        assert store_list()?[0].pin == "A" && store_list()?[0].group == 0
+    }
+}
+
+test "settings and history survive a restart" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("trails")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let db = "${t.path()}/trails.db"
+        provide { sql.sqlite.Open(db, sql.sqlite.OpenOptions {}) } {
+            store_open()?
+            store_save_settings(Settings { history: 42, ..Settings {} })?
+            store_save_settings(Settings { history: 43, ..Settings {} })?
+            let _ = store_add(t.path(), said("kept"), 1)?
+        }
+        provide { sql.sqlite.Open(db, sql.sqlite.OpenOptions {}) } {
+            store_open()?
+            assert store_settings()?.history == 43
+            assert titles(store_list()?) == "kept "
+        }
+    }
+}

@@ -1,0 +1,346 @@
+namespace trails
+
+const NOON: i64 = 20_000 * 86400 + 43200
+
+fn made(id: i64, kind: Kind, title: str, age: i64, pin: str) -> Clip {
+    Clip { id, kind, title: title.clone(), body: title.clone(), app_name: "", app_id: "", first_at: 0, last_at: NOON - age, copies: 1, pin: pin.clone(), hash: "h$id" }
+}
+
+fn opened() -> State {
+    let s = State.new()
+    s.now = NOON
+    s.set_clips([
+        made(1, .Text, "alpha", 10, ""), made(2, .Link, "https://b.co", 20, "B"), made(3, .Code, "let c = 1;", 30, ""),
+        made(4, .Text, "delta", 90_000, "A"), made(5, .Color, "#fff", 400_000, "C"),
+    ])
+    send(mut s, .Opened)
+    s
+}
+
+fn send(mut s: State, move m: Msg) {
+    let c = ui.Cmds.new<Msg>()
+    update(mut s, move m, mut c)
+}
+
+/// The effects queued since the last look.
+fn asked(mut s: State) -> Vec<Effect> { std.mem.take(mut s.todo) }
+
+test "Enter copies, Option pastes, Shift makes it plain, and the setting swaps the first two" {
+    let s = opened()
+    send(mut s, .Move { dx: 0, dy: 1 })
+    send(mut s, .Enter { alt: false, plain: false })
+    assert asked(mut s) == [.Use { id: 2, how: .Copy }]
+    send(mut s, .Enter { alt: true, plain: false })
+    assert asked(mut s) == [.Use { id: 2, how: .Paste }]
+    send(mut s, .Enter { alt: true, plain: true })
+    assert asked(mut s) == [.Use { id: 2, how: .Plain }]
+    s.settings.auto_paste = true
+    send(mut s, .Enter { alt: false, plain: false })
+    assert asked(mut s) == [.Use { id: 2, how: .Paste }]
+}
+
+test "the selection stops at both ends" {
+    let s = opened()
+    send(mut s, .Move { dx: 0, dy: -1 })
+    assert s.sel == 0
+    send(mut s, .Move { dx: 0, dy: 50 })
+    assert s.sel == 4
+}
+
+test "clips are grouped by day" {
+    let s = opened()
+    assert s.rows == [.Head(.Today), .Item(0), .Item(1), .Item(2), .Head(.Yesterday), .Item(3), .Head(.Earlier), .Item(4)]
+    assert day_of(NOON, NOON, 0) is .Today
+    // Late yesterday in UTC is already today five hours further east.
+    assert day_of(20_000 * 86400 - 3600, NOON, 0) is .Yesterday
+    assert day_of(20_000 * 86400 - 3600, NOON, 5 * 3600) is .Today
+}
+
+test "the grid moves in two directions and keeps the selection" {
+    let s = opened()
+    send(mut s, .Move { dx: 0, dy: 1 })
+    send(mut s, .Grid)
+    assert s.sel == 1 && s.rows[1] == .Cells { at: 0, n: 3 }
+    send(mut s, .Move { dx: 1, dy: 0 })
+    assert s.sel == 2
+    send(mut s, .Move { dx: 0, dy: -1 })
+    assert s.sel == 0
+    assert asked(mut s) == [.SaveSettings]
+}
+
+test "searching starts from the best match and Escape steps back out" {
+    let s = opened()
+    send(mut s, .Move { dx: 0, dy: 3 })
+    send(mut s, .Query("delta"))
+    assert s.sel == 0 && s.found == [3] && s.rows[0] == .Head(.Results)
+    send(mut s, .Escape)
+    assert s.open && s.query.is_empty() && s.found.len() == 5
+    send(mut s, .Escape)
+    assert !s.open
+}
+
+test "Tab walks the panes and arrows work in each" {
+    let s = opened()
+    send(mut s, .NextPane { back: false })
+    assert s.pane is .Pins
+    send(mut s, .Enter { alt: false, plain: false })
+    // Pinned text comes before pinned links.
+    assert asked(mut s) == [.Use { id: 4, how: .Copy }]
+    send(mut s, .Move { dx: 0, dy: 1 })
+    send(mut s, .TogglePin)
+    assert asked(mut s) == [.Pin { id: 2, group: 0 }]
+    send(mut s, .NextPane { back: false })
+    assert s.pane is .Sections
+    send(mut s, .Move { dx: 0, dy: 2 })
+    assert s.section == .Some(.Link) && s.found == [1]
+}
+
+test "the first tab shows a few pins of every group" {
+    let s = opened()
+    s.groups = [Group { id: 7, name: "Work" }, Group { id: 8, name: "Empty" }]
+    let more: Vec<Clip> = []
+    for i in 0..5u64 { more.push(made(20 + i.to_i64(), .Text, "w${i}", 10, "${i}")) }
+    for i in 0..5u64 { more[i].group = 7 }
+    for c in s.clips { more.push(c.clone()) }
+    s.set_clips(move more)
+    let labels = ""
+    for shelf in s.shelves() { labels.push("${shelf.label}:${shelf.items.len()} ") }
+    assert labels == "Work:5 Empty:0 Text:1 Links:1 Colors:1 "
+    assert s.open_pins().len() == 3 + 0 + 1 + 1 + 1
+    send(mut s, .PinTab(.Group(7)))
+    assert s.open_pins().len() == 5
+    send(mut s, .PinTab(.Of(.Link)))
+    assert s.open_pins().len() == 1
+}
+
+test "arrows step through the pin tabs and back to the history" {
+    let s = opened()
+    send(mut s, .NextPane { back: false })
+    send(mut s, .TabStep(1))
+    assert s.pin_tab == .Of(.Text)
+    send(mut s, .TabStep(-1))
+    assert s.pin_tab is .All && s.pane is .Pins
+    send(mut s, .TabStep(-1))
+    assert s.pane is .List
+}
+
+test "a clip is put in a group, by kind again, or in a new one" {
+    let s = opened()
+    s.groups = [Group { id: 7, name: "Work" }]
+    send(mut s, .Regroup)
+    send(mut s, .Move { dx: 0, dy: 1 })
+    send(mut s, .Enter { alt: false, plain: false })
+    assert asked(mut s) == [.PutIn { id: 1, group: 7 }] && s.moving is .None && s.sel == 0
+    send(mut s, .Regroup)
+    send(mut s, .PutIn(0))
+    assert asked(mut s) == [.PutIn { id: 1, group: 0 }]
+    send(mut s, .Regroup)
+    send(mut s, .PutIn(2))
+    send(mut s, .GroupName("  A name that is far too long  "))
+    send(mut s, .NameDone)
+    assert asked(mut s) == [.AddGroup { name: "A name that is f", clip: .Some(1) }] && s.naming is .None
+}
+
+test "Escape leaves the picker and the name before it closes the popup" {
+    let s = opened()
+    send(mut s, .Regroup)
+    send(mut s, .Escape)
+    assert s.open && s.moving is .None
+    send(mut s, .NewGroup { clip: .None })
+    send(mut s, .GroupName("x"))
+    send(mut s, .Escape)
+    assert s.open && s.naming is .None && asked(mut s).is_empty()
+}
+
+test "pinning while a group is open puts the clip there" {
+    let s = opened()
+    s.groups = [Group { id: 7, name: "Work" }]
+    send(mut s, .PinTab(.Group(7)))
+    send(mut s, .TogglePin)
+    assert asked(mut s) == [.Pin { id: 1, group: 7 }]
+    s.groups = []
+    s.set_clips(s.clips.clone())
+    assert s.pin_tab is .All
+}
+
+test "digits and pin letters pick without moving" {
+    let s = opened()
+    send(mut s, .Nth { n: 2, how: .Paste })
+    send(mut s, .Nth { n: 8, how: .Paste })
+    send(mut s, .PinKey(0))
+    send(mut s, .PinKey(20))
+    assert asked(mut s) == [.Use { id: 3, how: .Paste }, .Use { id: 4, how: .Paste }]
+}
+
+test "the pin button pins its own clip, not the selected one, and doesn't use it" {
+    let s = opened()
+    let w = ui.Scene.open<Msg>(1024, WIN_W, WIN_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_popup)
+    // The second row: under the heading and the first row, left of its shortcut.
+    let x = LEFT + 148.0 + 1.0 + 606.0 - 6.0 - 9.0 - 22.0 - 11.0 - 12.0
+    let y = TOP + BAR_H + 1.0 + 6.0 + HEAD_H + ITEM_H + 24.0
+    // It appears with the pointer on its row, and goes with it.
+    w.input_with(mut s, .Move { x: 400.0, y }, draw_popup, relay)
+    assert s.hover == .Some(1)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_popup)
+    w.input_with(mut s, .Move { x, y }, draw_popup, relay)
+    assert s.hover == .Some(1)
+    w.input_with(mut s, .Down { x, y }, draw_popup, relay)
+    assert asked(mut s) == [.Pin { id: 2, group: 0 }] && s.open
+    w.input_with(mut s, .Up { x, y }, draw_popup, relay)
+    w.input_with(mut s, .Move { x: 100.0, y }, draw_popup, relay)
+    assert s.hover is .None
+}
+
+test "only links and files open" {
+    let s = opened()
+    send(mut s, .OpenIt)
+    assert asked(mut s).is_empty()
+    send(mut s, .Move { dx: 0, dy: 1 })
+    send(mut s, .OpenIt)
+    assert asked(mut s) == [.Launch(2)]
+}
+
+test "the level of blood is saved and painted" {
+    let s = State.new()
+    send(mut s, .Blood(3))
+    assert s.settings.blood == 3 && asked(mut s) == [.SaveSettings, .Dress]
+}
+
+test "clearing everything asks first" {
+    let s = opened()
+    send(mut s, .Clear { pinned: true })
+    assert s.confirm && asked(mut s).is_empty()
+    send(mut s, .Escape)
+    assert !s.confirm && s.open
+    send(mut s, .Clear { pinned: true })
+    send(mut s, .Enter { alt: false, plain: false })
+    assert asked(mut s) == [.Clear(true)]
+    send(mut s, .Clear { pinned: false })
+    assert asked(mut s) == [.Clear(false)]
+}
+
+test "a new copy doesn't move the selection to another clip" {
+    let s = opened()
+    send(mut s, .Move { dx: 0, dy: 2 })
+    let more: Vec<Clip> = [made(9, .Text, "new", 0, "")]
+    for c in s.clips { more.push(c.clone()) }
+    s.set_clips(move more)
+    assert s.sel == 3 && s.clips[s.found[s.sel]].id == 3
+}
+
+test "after a delete the next clip is selected" {
+    let s = opened()
+    send(mut s, .Move { dx: 0, dy: 1 })
+    let rest: Vec<Clip> = []
+    for c in s.clips { if c.id != 2 { rest.push(c.clone()) } }
+    s.set_clips(move rest)
+    assert s.sel == 1 && s.clips[s.found[s.sel]].id == 3
+}
+
+test "the wheel scrolls a long trail and the arrows bring the selection back" {
+    let s = opened()
+    let many: Vec<Clip> = []
+    for i in 0..80u64 { many.push(made(i.to_i64() + 1, .Text, "n${i}", 100 + i.to_i64(), "")) }
+    s.set_clips(move many)
+    send(mut s, .Opened)
+    let w = ui.Scene.open<Msg>(1024, WIN_W, WIN_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_popup)
+    w.input_with(mut s, .Wheel { x: 520.0, y: 336.0, dx: 0.0, dy: 900.0 }, draw_popup, relay)
+    assert s.list.offset() == ui.engine.units(900.0) && s.sel == 0
+    send(mut s, .Move { dx: 0, dy: 1 })
+    assert s.sel == 1 && s.list.offset() < ui.engine.units(100.0)
+}
+
+test "an empty history is safe to use" {
+    let s = State.new()
+    send(mut s, .Opened)
+    for m in [Msg.Move { dx: 0, dy: 1 }, .Enter { alt: false, plain: false }, .TogglePin, .Delete, .Preview, .Scroll(40.0), .NextPane { back: false }, .Grid] { send(mut s, m.clone()) }
+    assert asked(mut s) == [.SaveSettings]
+}
+
+test "the menu bar pauses, skips and quits" {
+    let s = opened()
+    send(mut s, .Tray(.Pause))
+    send(mut s, .Tray(.Skip))
+    assert s.paused && s.skip_next
+    send(mut s, .Tray(.Quit))
+    assert asked(mut s) == [.TrayState, .TrayState, .Quit]
+}
+
+test "a shortcut needs a modifier" {
+    let s = State.new()
+    send(mut s, .Record)
+    send(mut s, .Recorded { key: 8, mods: MOD_SHIFT })
+    assert s.hot_failed && !s.recording && asked(mut s).is_empty()
+    send(mut s, .Recorded { key: 8, mods: MOD_CMD })
+    assert asked(mut s) == [.Rebind { key: 8, mods: MOD_CMD }]
+}
+
+test "ignore rules are added once and removed" {
+    let s = State.new()
+    for t in ["a.b", " a.b ", "", "c.d"] {
+        send(mut s, .Draft(t.clone()))
+        send(mut s, .AddIgnore)
+    }
+    assert s.settings.ignore_apps == ["a.b", "c.d"] && s.draft.is_empty()
+    send(mut s, .DropIgnore(0))
+    assert s.settings.ignore_apps == ["c.d"]
+}
+
+fn relay(mut s: State, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, move m, mut c)
+    move c
+}
+
+/// Draws the popup and presses a key as macOS would deliver it.
+fn press(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
+    let w = ui.Scene.open<Msg>(1024, WIN_W, WIN_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_popup)
+    w.input_with(mut s, .Down { x: 240.0, y: 64.0 }, draw_popup, relay)
+    w.input_with(mut s, .Up { x: 240.0, y: 64.0 }, draw_popup, relay)
+    w.input_with(mut s, .Key { key, mods }, draw_popup, relay)
+}
+
+test "keys reach the list while the search field has focus" {
+    let s = opened()
+    press(mut s, .Down, ui.Mods {})
+    assert s.sel == 1
+    press(mut s, .Enter, ui.Mods { opt: true })
+    assert asked(mut s) == [.Use { id: 2, how: .Paste }]
+    press(mut s, .Backspace, ui.Mods { opt: true })
+    assert asked(mut s) == [.Delete(2)]
+    press(mut s, .Char { ch: '3' }, ui.Mods { cmd: true })
+    assert asked(mut s) == [.Use { id: 3, how: .Copy }]
+    press(mut s, .Space, ui.Mods {})
+    assert asked(mut s) == [.Load(2)]
+    press(mut s, .Tab, ui.Mods {})
+    assert s.pane is .Pins
+    press(mut s, .Hotkey { id: HOT_PIN }, ui.Mods {})
+    assert asked(mut s) == [.Pin { id: 4, group: 0 }]
+    press(mut s, .Char { ch: 'k' }, ui.Mods { cmd: true })
+    assert s.moving == .Some(4)
+    press(mut s, .Escape, ui.Mods {})
+    press(mut s, .Escape, ui.Mods {})
+    assert !s.open
+}
+
+test "a click beside the panel closes it and one on the panel doesn't" {
+    let s = opened()
+    let w = ui.Scene.open<Msg>(1024, WIN_W, WIN_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_popup)
+    w.input_with(mut s, .Down { x: 100.0, y: 560.0 }, draw_popup, relay)
+    w.input_with(mut s, .Up { x: 100.0, y: 560.0 }, draw_popup, relay)
+    assert s.open
+    w.input_with(mut s, .Down { x: 500.0, y: 625.0 }, draw_popup, relay)
+    assert !s.open
+}
+
+test "times read naturally" {
+    assert ago(100, 130) == "just now" && ago(0, 120) == "2 min ago" && ago(0, 7300) == "2 h ago"
+    assert ago(0, 86400) == "1 day ago" && ago(0, 260000) == "3 days ago"
+}

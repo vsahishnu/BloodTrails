@@ -1,0 +1,523 @@
+/// Runs BloodTrails: the window loop, and the effects `update` asks for.
+namespace trails
+
+const THUMB_PX: u64 = 480
+const THUMBS_MAX: u64 = 64
+const PEEK_PX: u64 = 1280
+const PEEK_CHARS: u64 = 20_000
+/// Time for the popup to hand the keyboard back before the paste keystroke arrives.
+const FONTS: [(u8, str); 5] = [
+    (F_TEXT, "OpenMono-SemiCondensed"), (F_MEDIUM, "OpenMono-SemiCondensedMedium"),
+    (F_CODE, "OpenMono-Regular"), (F_TITLE, "OpenMono-Medium"), (F_HEAD, "OpenMonoKinky-SemiCondensedSemiBold"),
+]
+const PASTE_DELAY_NS: u64 = 80_000_000
+
+/// What the loop keeps for itself, apart from what is drawn.
+struct Host {
+    dir: str
+    res: str
+    tray: i32 = -1
+    /// The clipboard change that was last looked at.
+    seen: i64 = 0
+    /// Pin letters registered as shortcuts; `.None` while the popup is closed.
+    armed: Option<str> = .None
+    ready: bool = false
+    /// The history changed since the database file was last made whole.
+    unsettled: bool = true
+    calm: bool = false
+    prefs_ready: bool = false
+    /// Clips whose picture can't be read, so it isn't tried on every frame.
+    broken: Vec<i64> = []
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, Mac } {
+        let home = std.sys.Env.var("BLOODTRAILS_HOME") ?? ""
+        let state = Mac.init(home)
+        if state == 1 {
+            std.sys.Stdio.eprintln("BloodTrails is already running.")
+            return 0
+        }
+        if state != 0 {
+            std.sys.Stdio.eprintln("BloodTrails can't use its data folder.")
+            return 1
+        }
+        let dir = slot_text(SLOT_DIR)
+        try {
+            provide { sql.sqlite.Open("$dir/trails.db", sql.sqlite.OpenOptions {}) } { run(dir)? }
+            0
+        } catch {
+            e => {
+                std.sys.Stdio.eprintln("BloodTrails can't open its history: $e")
+                1
+            }
+        }
+    }
+}
+
+fn shell(s: State, tray: i32, calm: bool, mut sh: ui.app.Shell<Win, Msg>) {
+    sh.window_with(.Popup, "BloodTrails", ui.app.WindowSpec {
+        kind: .FloatingPanel { size: ui.app.Size.new(WIN_W, WIN_H), visible: s.open }
+        motion: if calm { .Reduced } else { .Full }
+        capacity: 1024
+    })
+    sh.on_change { i => if i.focused { .TrayReady } else { .Blurred } }
+    if s.prefs {
+        sh.window_with(.Prefs, "BloodTrails Settings", ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size.new(PREFS_W, PREFS_H) }, capacity: 512 })
+        sh.on_close(.ClosePrefs)
+    }
+    sh.every("clipboard", std.time.millis(500), .Tick)
+    if s.paste_at > 0 { sh.at("paste", s.paste_at, .PasteNow) }
+    if tray >= 0 { sh.fd(tray, .TrayReady) }
+}
+
+fn run(dir: str) needs { ui.WindowHost, Mac, sql.Db, sql.sqlite.Sqlite, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { sql.Error } {
+    store_open()?
+    let s = State.new()
+    s.settings = store_settings()?
+    // What is already on the clipboard was copied before BloodTrails was watching.
+    let h = Host { dir: dir.clone(), res: slot_text(SLOT_RES), seen: Mac.change_count() }
+    h.calm = Mac.reduce_motion() == 1
+    tell_time(mut s)
+    reload(mut s)?
+    s.ax = Mac.ax_trusted() == 1
+    s.access = clipboard_access()
+    s.login = Mac.login_get() == 1
+    s.prefs = !s.settings.welcomed
+
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    for (face, file) in FONTS { r.font(face, "${h.res}/fonts/$file.ttf") }
+    while r.next(
+        mut s,
+        { s, mut sh => shell(s, h.tray, h.calm, mut sh) },
+        { w, s, mut v => match w { .Popup => draw_popup(s, mut v), .Prefs => draw_prefs(s, mut v) } },
+        update,
+    ) {
+        if !h.ready && r.is_open(.Popup) { start(mut r, mut s, mut h) }
+        if s.prefs != h.prefs_ready && r.is_open(.Prefs) == s.prefs {
+            h.prefs_ready = s.prefs
+            // Opening a titled window can turn a menu bar app back into one with a Dock icon.
+            r.with_window(.Popup) { mut sh => let _ = sh.set_dock_icon_visible(false) }
+        }
+        let busy = !s.todo.is_empty()
+        while !s.todo.is_empty() {
+            let todo = std.mem.take(mut s.todo)
+            for e in todo {
+                if !(e is .Poll | .DrainTray | .TrayState) { h.unsettled = true }
+                try { perform(mut r, mut s, mut h, e)? } catch {
+                    std.sys.IoError { .. } => s.notice = "A picture file couldn't be written or removed."
+                    err => s.notice = "The history couldn't be saved: $err"
+                }
+            }
+        }
+        arm(mut r, s, mut h)
+        if s.open && load_thumb(mut r, mut s, mut h) || busy {
+            r.invalidate_all()
+            r.wake_now()
+        }
+    }
+}
+
+fn reload(mut s: State) needs { sql.Db } fails { sql.Error } {
+    s.groups = store_groups()?
+    s.set_clips(store_list()?)
+}
+
+fn tell_time(mut s: State) needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    s.now = t.ns / 1_000_000_000
+    s.zone = std.sys.Clock.zone_offset(t) ?? 0
+}
+
+fn start(mut r: ui.app.Runner<Win, Msg>, mut s: State, mut h: Host) needs { ui.WindowHost, Mac } {
+    h.ready = true
+    let hot = false
+    r.with_window(.Popup) { mut sh =>
+        let _ = sh.set_dock_icon_visible(false)
+        let _ = sh.set_glass(glass())
+        hot = bind_open(mut sh, s.settings.hot_key, s.settings.hot_mods)
+    }
+    Mac.inset_glass(LEFT.to_f64(), TOP.to_f64(), RIGHT.to_f64(), BOTTOM.to_f64(), 18.0)
+    dress(mut r, mut s, h.res)
+    h.tray = Mac.tray_open()
+    if !hot { s.hot_failed = true }
+    show_tray(s)
+    r.wake_now()
+}
+
+/// Loads the art of the chosen level and lets go of the last one.
+fn dress(mut r: ui.app.Runner<Win, Msg>, mut s: State, res: str) needs { ui.WindowHost, Mac } {
+    let old = s.art
+    let n = s.settings.blood
+    s.art = Art {
+        frame: art(mut r, res, "frame$n"), drips: art(mut r, res, "drips$n"), rule_h: art(mut r, res, "rule_h$n"), rule_v: art(mut r, res, "rule_v$n")
+        portal: art(mut r, res, "portal"), row: art(mut r, res, "row"), side: art(mut r, res, "side"), cell: art(mut r, res, "cell")
+    }
+    for image in [old.frame, old.drips, old.rule_h, old.rule_v, old.portal, old.row, old.side, old.cell] {
+        if !image.is_none() { release(mut r, image) }
+    }
+}
+
+fn art(mut r: ui.app.Runner<Win, Msg>, res: str, name: str) -> ui.ImageId needs { ui.WindowHost, Mac } {
+    let .Some(px) = thumbnail("$res/art/$name.png", 4096) else { return ui.ImageId.none() }
+    let .Some(t) = upload(mut r, 0, px) else { return ui.ImageId.none() }
+    t.image
+}
+
+/// Square corners here: rounding the window would cut off what grows out of the frame.
+fn glass() -> ui.GlassKnobs {
+    ui.GlassKnobs { tint_rgb: 0x000000, tint_alpha: 0.30, ..ui.GlassKnobs.glass(.Regular, 0.0) }
+}
+
+fn mods_of(bits: u32) -> ui.Mods {
+    ui.Mods { cmd: bits & MOD_CMD != 0, shift: bits & MOD_SHIFT != 0, opt: bits & MOD_OPT != 0, ctrl: bits & MOD_CTRL != 0 }
+}
+
+fn bind_open(mut sh: ui.Window, key: u32, mods: u32) -> bool needs { ui.WindowHost } {
+    let _ = sh.unregister_hotkey(HOT_OPEN)
+    sh.register_hotkey(HOT_OPEN, key, mods_of(mods))
+}
+
+fn show_tray(s: State) needs { Mac } {
+    let note = if s.hot_failed { "The shortcut ${shortcut_label(s.settings.hot_key, s.settings.hot_mods)} couldn't be registered" }
+        else if s.access is .Deny { "macOS is blocking clipboard access" } else { "" }
+    Mac.tray_state(if s.paused { 1 } else { 0 }, if s.skip_next { 1 } else { 0 }, note)
+}
+
+/// Digits 1 to 9 as macOS virtual key codes.
+const DIGITS: [u32; 9] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
+
+/// Holds the Option shortcuts exactly while the popup is open, so they never leak into other apps.
+/// macOS windows here have 32 of them: pin letters come first, plain-paste digits take what is left.
+fn arm(mut r: ui.app.Runner<Win, Msg>, s: State, mut h: Host) needs { ui.WindowHost } {
+    let want: Option<str> = if s.open {
+        let letters = ""
+        for c in s.clips { letters.push(c.pin) }
+        .Some(letters)
+    } else {
+        .None
+    }
+    if want == h.armed { return }
+    let old = h.armed ?? ""
+    let was = h.armed is .Some(_)
+    r.with_window(.Popup) { mut sh =>
+        if was {
+            let _ = sh.unregister_hotkey(HOT_PIN)
+            for i in 0..9u32 {
+                let _ = sh.unregister_hotkey(HOT_PASTE + i)
+                let _ = sh.unregister_hotkey(HOT_PLAIN + i)
+            }
+            for i in 0..old.len() { let _ = sh.unregister_hotkey(HOT_LETTER + old.byte(i).to_u32() - 65) }
+        }
+        if want is .Some(letters) {
+            let opt = ui.Mods { opt: true }
+            let _ = sh.register_hotkey(HOT_PIN, key_code("P") ?? 35, opt)
+            for i in 0..9u64 { let _ = sh.register_hotkey(HOT_PASTE + i.to_u32(), DIGITS[i], opt) }
+            for i in 0..letters.len() {
+                if key_code(letters[i..i + 1]) is .Some(code) { let _ = sh.register_hotkey(HOT_LETTER + letters.byte(i).to_u32() - 65, code, opt) }
+            }
+            for i in 0..9u64 { let _ = sh.register_hotkey(HOT_PLAIN + i.to_u32(), DIGITS[i], ui.Mods { opt: true, shift: true }) }
+        }
+    }
+    h.armed = want
+}
+
+fn perform(mut r: ui.app.Runner<Win, Msg>, mut s: State, mut h: Host, e: Effect)
+    needs { ui.WindowHost, Mac, sql.Db, sql.sqlite.Sqlite, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { sql.Error, std.sys.IoError } {
+    match e {
+        .Poll => {
+            tell_time(mut s)
+            if s.prefs {
+                s.ax = Mac.ax_trusted() == 1
+                s.access = clipboard_access()
+                s.login = Mac.login_get() == 1
+            }
+            poll(mut s, mut h)?
+            if h.unsettled {
+                h.unsettled = false
+                store_settle()?
+            }
+        }
+        .DrainTray => {
+            while next_tray_action() is .Some(t) { let _ = r.send(mut s, .Popup, .Tray(t), update) }
+        }
+        .Open => {
+            tell_time(mut s)
+            poll(mut s, mut h)?
+            Mac.place(match s.settings.place { .Center => 0, .Pointer => 1, .Last => 2 }, LEFT.to_f64(), TOP.to_f64(), RIGHT.to_f64(), BOTTOM.to_f64())
+            let _ = r.send(mut s, .Popup, .Opened, update)
+        }
+        .Use { id, how } => use_clip(mut r, mut s, mut h, id, how)?
+        .Pin { id, group } => {
+            let was = pinned_as(s, id)
+            if store_toggle_pin(id, group)?.is_empty() && was.is_empty() { s.notice = NO_LETTERS }
+            reload(mut s)?
+        }
+        .PutIn { id, group } => {
+            if !store_put_in(id, group)? { s.notice = NO_LETTERS }
+            reload(mut s)?
+        }
+        .AddGroup { name, clip } => {
+            let g = store_add_group(name)?
+            if clip is .Some(id) { if !store_put_in(id, g)? { s.notice = NO_LETTERS } }
+            reload(mut s)?
+            s.pin_tab = .Group(g)
+        }
+        .RenameGroup { id, name } => { store_rename_group(id, name)?; reload(mut s)? }
+        .DropGroup(id) => { store_drop_group(id)?; reload(mut s)? }
+        .Launch(id) => {
+            for c in s.clips {
+                if c.id == id {
+                    let ok = Mac.open(if c.kind is .File { c.body.split("\n")[0].clone() } else { c.body.trim() }, if c.kind is .File { 1 } else { 0 }) == 1
+                    if ok { s.open = false } else { s.notice = "macOS couldn't open that." }
+                }
+            }
+        }
+        .Dress => dress(mut r, mut s, h.res)
+        .Import => import_maccy(mut s, h.dir)?
+        .Delete(id) => {
+            store_remove(h.dir, id)?
+            s.set_clips(store_list()?)
+        }
+        .Clear(all) => {
+            store_clear(h.dir, all)?
+            s.set_clips(store_list()?)
+        }
+        .Trim => {
+            store_trim(h.dir, s.settings.history)?
+            s.set_clips(store_list()?)
+        }
+        .Load(id) => load_peek(mut r, mut s, h.dir, id)?
+        .SaveSettings => store_save_settings(s.settings)?
+        .Rebind { key, mods } => {
+            let ok = false
+            r.with_window(.Popup) { mut sh =>
+                ok = bind_open(mut sh, key, mods)
+                if !ok { let _ = bind_open(mut sh, s.settings.hot_key, s.settings.hot_mods) }
+            }
+            s.hot_failed = !ok
+            if ok {
+                s.settings.hot_key = key
+                s.settings.hot_mods = mods
+                store_save_settings(s.settings)?
+            }
+            show_tray(s)
+        }
+        .TrayState => show_tray(s)
+        .Paste => { let _ = Mac.paste() }
+        .Login(on) => { let _ = Mac.login_set(if on { 1 } else { 0 }); s.login = Mac.login_get() == 1 }
+        .Privacy(page) => {
+            if page == 0 { Mac.ax_prompt() }
+            Mac.open_privacy(page)
+        }
+        .Reveal => Mac.reveal("${h.dir}/trails.db")
+        .Quit => r.request_quit()
+    }
+}
+
+const NO_LETTERS: str = "All 25 pin letters are in use. Unpin something first."
+
+/// Brings in Maccy's history. Copies go through the same rules as new ones.
+fn import_maccy(mut s: State, dir: str) needs { Mac, sql.Db, std.sys.Fs, std.sys.Env } fails { sql.Error, std.sys.IoError } {
+    let total = Mac.maccy_open(std.sys.Env.var("BLOODTRAILS_MACCY") ?? "")
+    if total < 0 {
+        s.import_note = if total == -1 { "No Maccy history found on this Mac." } else if total == -2 { "Not imported: macOS wasn't allowed to share it." } else { "Maccy's history couldn't be read." }
+        return
+    }
+    let added: u64 = 0
+    while Mac.maccy_next() == 1 {
+        let app_id = slot_text(SLOT_APP_ID)
+        if s.settings.skips(slot_text(SLOT_TYPES), app_id) { continue }
+        let .Some(c) = captured(slot_text(SLOT_APP), app_id) else { continue }
+        if !s.settings.records(c.kind) || s.settings.skips_text(c.body) { continue }
+        if store_import(dir, c, past_of(slot_text(SLOT_META), s.now))? { added += 1 }
+    }
+    reload(mut s)?
+    // Room for everything that came in, so that it isn't trimmed at the next copy.
+    if s.clips.len() > s.settings.history {
+        s.settings.history = std.num.min((s.clips.len() + 49) / 50 * 50, 5000)
+        store_save_settings(s.settings)?
+    }
+    s.import_note = if added == 0 { "Nothing new: all $total clips were here or are ignored." } else { "Added $added of $total clips. The rest were here or are ignored." }
+}
+
+/// Reads the lines the bridge leaves about an imported clip.
+fn past_of(meta: str, now: i64) -> Past {
+    let l = meta.split("\n")
+    let num = [now, now, 1]
+    for i in 0..3u64 { if i < l.len() { num[i] = std.num.parse_i64(l[i]) ?? num[i] } }
+    Past { first_at: num[0], last_at: num[1], copies: num[2], pin: if l.len() > 3 { l[3].clone() } else { "" } }
+}
+
+fn pinned_as(s: State, id: i64) -> str {
+    for c in s.clips { if c.id == id { return c.pin.clone() } }
+    ""
+}
+
+/// Records what was copied since the last look.
+fn poll(mut s: State, mut h: Host) needs { Mac, sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    let n = Mac.change_count()
+    if n == h.seen { return }
+    h.seen = n
+    if s.paused { return }
+    let _ = Mac.read_types()
+    let types = slot_text(SLOT_TYPES)
+    if listed_line(types, OWN_TYPE) { return }
+    if s.skip_next {
+        s.skip_next = false
+        show_tray(s)
+        return
+    }
+    let app_id = slot_text(SLOT_APP_ID)
+    if s.settings.skips(types, app_id) { return }
+    if s.access is .Deny || Mac.read_content() == 0 { return }
+    let .Some(c) = captured(slot_text(SLOT_APP), app_id) else { return }
+    if !s.settings.records(c.kind) || s.settings.skips_text(c.body) { return }
+    h.unsettled = true
+    let _ = store_add(h.dir, c, s.now)?
+    store_trim(h.dir, s.settings.history)?
+    s.set_clips(store_list()?)
+}
+
+fn listed_line(lines: str, want: str) -> bool {
+    for l in lines.split("\n") { if l.eq(want) { return true } }
+    false
+}
+
+/// The content now in the slots, as a clip.
+fn captured(app_name: str, app_id: str) -> Option<Capture> needs { Mac } {
+    let files = slot_text(SLOT_FILES)
+    if !files.is_empty() {
+        return .Some(Capture { kind: .File, title: files_title(files), body: files, app_name: app_name.clone(), app_id: app_id.clone() })
+    }
+    let text = slot_text(SLOT_TEXT)
+    if !text.is_empty() {
+        let title = one_line(text)
+        // Blank text has nothing to show or find.
+        if title.is_empty() { return .None }
+        return .Some(Capture {
+            kind: classify(text, app_id), title, body: text, app_name: app_name.clone(), app_id: app_id.clone()
+            rtf: slot_bytes(SLOT_RTF), html: slot_bytes(SLOT_HTML)
+        })
+    }
+    let png = slot_bytes(SLOT_PNG)
+    if png.is_empty() { return .None }
+    let size = Mac.image_size(png)
+    .Some(Capture {
+        kind: .Image, title: "Image ${size >> 32} × ${size & 0xffff_ffff}", body: "", app_name: app_name.clone(), app_id: app_id.clone(), png
+    })
+}
+
+fn use_clip(mut r: ui.app.Runner<Win, Msg>, mut s: State, mut h: Host, id: i64, how: Use)
+    needs { ui.WindowHost, Mac, sql.Db, std.sys.Fs } fails { sql.Error } {
+    let found: Option<(Kind, str)> = .None
+    for c in s.clips { if c.id == id { found = .Some((c.kind, c.hash.clone())) } }
+    let .Some(hit) = found else { return }
+    let body = store_body(id)?
+    Mac.write_begin()
+    match hit.0 {
+        .Image => {
+            let png = try { std.sys.Fs.read(image_path(h.dir, hit.1))? } catch {
+                std.sys.IoError { .. } => { s.notice = "That picture is no longer on disk."; return }
+            }
+            Mac.write_put(SLOT_PNG, png)
+        }
+        .File => Mac.write_put(if how is .Plain { SLOT_TEXT } else { SLOT_FILES }, body)
+        _ => {
+            Mac.write_put(SLOT_TEXT, body)
+            if !(how is .Plain) {
+                for rep in store_reps(id)? { Mac.write_put(rep.slot, rep.data) }
+            }
+        }
+    }
+    let n = Mac.write_commit()
+    if n < 0 {
+        s.notice = "macOS didn't accept the copy."
+        return
+    }
+    h.seen = n
+    store_touch(id, s.now)?
+    s.set_clips(store_list()?)
+    if how is .Copy {
+        let _ = r.send(mut s, .Popup, .Blurred, update)
+        return
+    }
+    s.ax = Mac.ax_trusted() == 1
+    if !s.ax {
+        s.notice = "Copied. To paste directly, allow BloodTrails under Accessibility in Settings (⌘,)."
+        return
+    }
+    let _ = r.send(mut s, .Popup, .Blurred, update)
+    s.paste_at = r.now_ns() + PASTE_DELAY_NS
+}
+
+fn upload(mut r: ui.app.Runner<Win, Msg>, id: i64, px: Pixels) -> Option<Thumb> needs { ui.WindowHost } {
+    let image = ui.ImageId { raw: 0 }
+    r.with_window(.Popup) { mut sh => image = sh.upload_image(px.rgba, px.w, px.h) }
+    if image.raw == 0 { return .None }
+    .Some(Thumb { id, image, w: px.w.to_f32() / 2.0, h: px.h.to_f32() / 2.0 })
+}
+
+fn release(mut r: ui.app.Runner<Win, Msg>, image: ui.ImageId) needs { ui.WindowHost } {
+    let _ = r.with_window(.Popup) { mut sh => sh.release_image(image) }
+}
+
+fn has_thumb(s: State, id: i64) -> bool {
+    for t in s.thumbs { if t.id == id { return true } }
+    false
+}
+
+/// Loads the first missing picture among the rows on screen. One per frame keeps scrolling smooth.
+fn load_thumb(mut r: ui.app.Runner<Win, Msg>, mut s: State, mut h: Host) -> bool needs { ui.WindowHost, Mac } {
+    let at = s.list.shown()
+    for i in at.first..at.end {
+        let (from, n) = match s.rows[i] {
+            .Head(_) => (0u64, 0u64)
+            .Item(x) => (x, 1u64)
+            .Cells { at: x, n } => (x, n)
+        }
+        for k in from..from + n {
+            let c: view Clip = s.clips[s.found[k]]
+            let id = c.id
+            if !(c.kind is .Image | .File) || has_thumb(s, id) || h.broken.contains(id) { continue }
+            let path = if c.kind is .Image { image_path(h.dir, c.hash) } else { c.body.split("\n")[0].clone() }
+            let loaded: Option<Thumb> = match thumbnail(path, THUMB_PX) {
+                .Some(px) => upload(mut r, id, px)
+                .None => .None
+            }
+            if loaded is .Some(t) {
+                if s.thumbs.len() >= THUMBS_MAX {
+                    release(mut r, s.thumbs[0].image)
+                    let _ = try s.thumbs.remove(0)
+                }
+                s.thumbs.push(t)
+            } else {
+                h.broken.push(id)
+            }
+            return true
+        }
+    }
+    false
+}
+
+fn load_peek(mut r: ui.app.Runner<Win, Msg>, mut s: State, dir: str, id: i64) needs { ui.WindowHost, Mac, sql.Db } fails { sql.Error } {
+    if s.peek is .Some(old) && old.image is .Some(t) { release(mut r, t.image) }
+    let body = store_body(id)?
+    let path = ""
+    for c in s.clips {
+        if c.id == id && c.kind is .Image { path = image_path(dir, c.hash) }
+        if c.id == id && c.kind is .File { path = body.split("\n")[0].clone() }
+    }
+    let image: Option<Thumb> = if path.is_empty() { .None } else {
+        match thumbnail(path, PEEK_PX) {
+            .Some(px) => upload(mut r, id, px)
+            .None => .None
+        }
+    }
+    let cut = body.floor_char_boundary(std.num.min(body.len(), PEEK_CHARS))
+    let text = body[..cut].clone()
+    if cut < body.len() { text.push("\n…") }
+    s.peek = .Some(Peek { id, text, image })
+}

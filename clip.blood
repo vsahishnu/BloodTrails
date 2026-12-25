@@ -1,0 +1,148 @@
+namespace trails
+
+/// What a copied thing is. The order is the order of the sections in the popup.
+@derive(Copy, Eq, Show)
+pub enum Kind { Text, Link, Code, Image, File, Color }
+
+pub const KINDS: [Kind; 6] = [.Text, .Link, .Code, .Image, .File, .Color]
+
+/// The number stored in the database; never renumber these.
+pub fn Kind.tag(k: Kind) -> i64 {
+    match k {
+        .Text => 0
+        .Link => 1
+        .Code => 2
+        .Image => 3
+        .File => 4
+        .Color => 5
+    }
+}
+
+pub fn kind_of_tag(tag: i64) -> Kind {
+    for k in KINDS {
+        if k.tag() == tag { return k }
+    }
+    .Text
+}
+
+pub fn Kind.label(k: Kind) -> str {
+    match k {
+        .Text => "Text"
+        .Link => "Links"
+        .Code => "Code"
+        .Image => "Images"
+        .File => "Files"
+        .Color => "Colors"
+    }
+}
+
+/// The SF Symbol drawn for the kind.
+pub fn Kind.icon(k: Kind) -> str {
+    match k {
+        .Text => "text.alignleft"
+        .Link => "link"
+        .Code => "chevron.left.forwardslash.chevron.right"
+        .Image => "photo"
+        .File => "doc"
+        .Color => "paintpalette"
+    }
+}
+
+/// One entry of the history, as listed. `body` holds at most `BODY_PREVIEW` characters; the
+/// whole text stays in the database. Times are Unix seconds.
+pub struct Clip {
+    pub id: i64
+    pub kind: Kind
+    pub title: str
+    pub body: str
+    pub app_name: str
+    pub app_id: str
+    pub first_at: i64
+    pub last_at: i64
+    pub copies: i64
+    /// The letter that recalls a pinned clip, or empty when it isn't pinned.
+    pub pin: str
+    pub hash: str
+    /// The group a pin was put in, or 0 to list it by its kind.
+    pub group: i64 = 0
+}
+
+/// A set of pins the user named.
+pub struct Group { pub id: i64, pub name: str }
+
+pub const BODY_PREVIEW: i64 = 4096
+const TITLE_CHARS: u64 = 160
+
+pub fn Clip.is_pinned(c: Clip) -> bool { !c.pin.is_empty() }
+
+/// What was read from the clipboard, before it is stored.
+pub struct Capture {
+    pub kind: Kind
+    pub title: str
+    pub body: str
+    pub app_name: str = ""
+    pub app_id: str = ""
+    pub rtf: Vec<u8> = []
+    pub html: Vec<u8> = []
+    pub png: Vec<u8> = []
+}
+
+/// Identifies equal content, whichever app it came from.
+pub fn Capture.hash(c: Capture) -> str {
+    let h = std.hash.Blake3.new()
+    if c.kind is .Image {
+        h.update(b"image")
+        h.update(c.png)
+    } else {
+        h.update(if c.kind is .File { b"files" } else { b"texts" })
+        h.update(c.body)
+    }
+    let digest = h.finish()
+    let bytes: Vec<u8> = []
+    for b in digest { bytes.push(b) }
+    std.text.to_hex(bytes)
+}
+
+/// `text` on one line, cut to a length a row can show.
+pub fn one_line(text: str) -> str {
+    let out = ""
+    let gap = false
+    let n: u64 = 0
+    for c in text.chars() {
+        if c == ' ' || c == '\n' || c == '\t' || c == '\r' {
+            gap = !out.is_empty()
+            continue
+        }
+        if gap {
+            out.push(" ")
+            n += 1
+            gap = false
+        }
+        if n >= TITLE_CHARS {
+            out.push("…")
+            return out
+        }
+        std.text.push_scalar(mut out, c)
+        n += 1
+    }
+    out
+}
+
+/// The last part of a path.
+pub fn file_name(path: str) -> str {
+    let parts = path.split("/")
+    let i = parts.len()
+    while i > 0 {
+        i -= 1
+        if !parts[i].is_empty() { return parts[i].clone() }
+    }
+    path.clone()
+}
+
+/// A title for copied files: the name, or the first name and how many more.
+pub fn files_title(paths: str) -> str {
+    let all = paths.split("\n")
+    let first = file_name(all[0])
+    if all.len() < 2 { return first }
+    "$first and ${all.len() - 1} more"
+}

@@ -1,0 +1,45 @@
+namespace trails
+
+test "settings survive a round trip" {
+    let s = Settings { history: 80, search: .Regex, place: .Last, auto_paste: true, tint: 10, hot_key: 11, hot_mods: 12, kinds: 5, ignore_apps: ["a.b", "c.d"], ignore_patterns: ["^x\\d"] }
+    let back = Settings {}
+    for p in s.pairs() { back.apply(p.0, p.1) }
+    assert back.pairs() == s.pairs()
+    assert back.ignore_apps.len() == 2
+}
+
+test "bad stored values keep the defaults" {
+    let s = Settings {}
+    s.apply("history", "3")
+    s.apply("tint", "many")
+    s.apply("hot_mods", "0")
+    s.apply("nonsense", "1")
+    assert s.history == 500 && s.tint == 35 && s.hot_mods == 3
+}
+
+test "private copies are always skipped" {
+    let s = Settings { ignore_types: [] }
+    assert s.skips("public.utf8-plain-text\norg.nspasteboard.ConcealedType", "")
+    assert s.skips("org.nspasteboard.TransientType", "")
+    assert s.skips("app.bloodtrails.self\npublic.utf8-plain-text", "")
+    assert !s.skips("public.utf8-plain-text", "com.apple.Safari")
+}
+
+test "the user's own rules" {
+    let s = Settings { ignore_apps: ["com.apple.Passwords"], ignore_types: ["x.y"], ignore_patterns: ["[", "^sk-[a-z0-9]+$"] }
+    assert s.skips("public.utf8-plain-text", "com.apple.passwords")
+    assert s.skips("x.y", "")
+    assert s.skips_text("sk-abc123")
+    assert !s.skips_text("task-abc")
+}
+
+test "only the chosen kinds are recorded" {
+    let s = Settings { kinds: 63 - 8 }
+    assert s.records(.Text) && s.records(.Color) && !s.records(.Image)
+}
+
+test "shortcut labels" {
+    assert shortcut_label(8, MOD_CMD | MOD_SHIFT) == "⇧⌘C"
+    assert shortcut_label(49, MOD_CTRL | MOD_OPT) == "⌃⌥Space"
+    assert key_code("P") == .Some(35)
+}

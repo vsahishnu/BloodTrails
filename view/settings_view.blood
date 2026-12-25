@@ -1,0 +1,219 @@
+/// The settings window, which also greets a new user with what macOS has to allow.
+namespace trails
+
+pub const PREFS_W: f32 = 560.0
+pub const PREFS_H: f32 = 640.0
+const TABS: [(PrefTab, str); 4] = [(.General, "General"), (.Storage, "Storage"), (.Appearance, "Appearance"), (.Ignore, "Ignore")]
+
+pub fn draw_prefs(s: State, mut v: ui.View<Msg>) {
+    let root = v.style(ui.Style { bg: .Some(color(0x080506, 1.0)), pad: ui.Insets { left: 24.0, top: 40.0, right: 24.0, bottom: 20.0, specified: true } })
+    v.col("prefs", ui.Box { h: .Fill, align: .Center, style: root }) { mut v =>
+        v.col("page", ui.Box { h: .Fill, gap: 16.0, max_w: 640.0 }) { mut v => draw_page(s, mut v) }
+        v.key(.Escape, ui.Mods {}, .ClosePrefs)
+        v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .ClosePrefs)
+    }
+}
+
+fn draw_page(s: State, mut v: ui.View<Msg>) {
+    let title = ink(mut v, INK, 20.0, F_HEAD)
+    v.row("head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        symbol(mut v, "i", "drop.fill", 20.0, RED)
+        v.text("t", if s.settings.welcomed { "Settings" } else { "Welcome to BloodTrails" }, title)
+    }
+    v.row("tabs", ui.Box { gap: 6.0 }) { mut v =>
+        for (t, name) in TABS { pill(mut v, name, name, s.tab == t, .Tab(t)) }
+    }
+    match s.tab {
+        .General => general(s, mut v)
+        .Storage => storage(s, mut v)
+        .Appearance => appearance(s, mut v)
+        .Ignore => ignore(s, mut v)
+    }
+}
+
+/// A card of settings; each row brings its own padding.
+fn card_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { radius: 12.0, bg: .Some(veil(0.045)), border_w: 1.0, border: .Some(veil(0.08)), pad: ui.Insets.xy(14.0, 4.0) })
+}
+
+/// A setting's name and explanation; the caller puts its control beside it.
+fn label(mut v: ui.View<Msg>, name: str, hint: str) {
+    let a = ink(mut v, INK, 13.5, F_MEDIUM)
+    let b = ink(mut v, INK_3, 12.0, F_TEXT)
+    v.col("label", ui.Box { gap: 2.0 }) { mut v =>
+        line(mut v, "a", name, 17.0, a)
+        if !hint.is_empty() { line(mut v, "b", hint, 15.0, b) }
+    }
+}
+
+fn row_box() -> ui.Box { ui.Box { h: .Fixed(46.0), gap: 8.0, align: .Center } }
+
+fn switch_row(mut v: ui.View<Msg>, key: str, name: str, hint: str, on: bool, move msg: Msg) {
+    let track = v.style(ui.Style { corners: .Capsule, pad: ui.Insets.all(2.0), bg: .Some(if on { color(RED, 1.0) } else { veil(0.18) }), animate: true })
+    let knob = v.style(ui.Style { corners: .Capsule, bg: .Some(color(WHITE, 1.0)) })
+    v.row(key, row_box()) { mut v =>
+        v.on_click(move msg)
+        v.describe_switch(on)
+        label(mut v, name, hint)
+        v.row("track", ui.Box { w: .Fixed(36.0), h: .Fixed(21.0), style: track }) { mut v =>
+            if on { v.space() }
+            v.rect("knob", ui.Box { w: .Fixed(17.0), h: .Fixed(17.0), style: knob })
+        }
+    }
+}
+
+fn choices(mut v: ui.View<Msg>, key: str, names: [str], at: u64, pick: u64 -> Msg) {
+    v.row(key, ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+        for i in 0..names.len() { pill(mut v, names[i], names[i], i == at, pick(i)) }
+    }
+}
+
+fn stepper(mut v: ui.View<Msg>, value: str, move less: Msg, move more: Msg) {
+    let st = v.style(ui.Style { color: .Some(color(INK, 1.0)), font: ui.Font.aligned(13.0, F_TEXT, .Center) })
+    v.row("step", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        pill(mut v, "less", "−", false, move less)
+        v.text_box("value", value, .Fixed(52.0), .Fixed(18.0), st)
+        pill(mut v, "more", "+", false, move more)
+    }
+}
+
+fn general(s: State, mut v: ui.View<Msg>) {
+    let card = card_style(mut v)
+    v.col("access", ui.Box { style: card }) { mut v =>
+        v.row("read", row_box()) { mut v =>
+            let ok = s.access is .Allow
+            symbol(mut v, "i", if ok { "checkmark.circle.fill" } else { "exclamationmark.circle" }, 16.0, if ok { 0x7ccd8e } else { RED_LIGHT })
+            label(mut v, "Read the clipboard", if ok { "Allowed" } else if s.access is .Deny { "macOS is blocking it. Nothing can be recorded." } else { "Choose Always Allow so macOS doesn't ask each time." })
+            if !ok { pill(mut v, "open", "Open settings", s.access is .Deny, .Privacy(1)) }
+        }
+        rule_h(mut v, "r", true)
+        v.row("paste", row_box()) { mut v =>
+            symbol(mut v, "i", if s.ax { "checkmark.circle.fill" } else { "exclamationmark.circle" }, 16.0, if s.ax { 0x7ccd8e } else { RED_LIGHT })
+            label(mut v, "Paste into other apps", if s.ax { "Allowed" } else { "Needs Accessibility. Copying works without it." })
+            if !s.ax { pill(mut v, "open", "Allow", false, .Privacy(0)) }
+        }
+    }
+    v.col("main", ui.Box { style: card }) { mut v =>
+        v.row("hot", row_box()) { mut v =>
+            label(mut v, "Open BloodTrails", if s.hot_failed { "That shortcut can't be used. Include ⌘, ⌥ or ⌃." } else if s.recording { "Press the new shortcut" } else { "Works in every app" })
+            pill(mut v, "key", if s.recording { "Listening…" } else { shortcut_label(s.settings.hot_key, s.settings.hot_mods) }, s.recording, .Record)
+            let on = s.recording
+            v.on_input { move e => if on { heard(e) } else { .Pass } }
+        }
+        rule_h(mut v, "r1", true)
+        v.row("search", row_box()) { mut v =>
+            label(mut v, "Search", "Fuzzy forgives typos and gaps")
+            choices(mut v, "pick", ["Exact", "Fuzzy", "Regex"], match s.settings.search { .Exact => 0, .Fuzzy => 1, .Regex => 2 }) { i => .Search(i) }
+        }
+        rule_h(mut v, "r2", true)
+        v.row("place", row_box()) { mut v =>
+            label(mut v, "Appears at", "")
+            choices(mut v, "pick", ["Center", "Pointer", "Last place"], match s.settings.place { .Center => 0, .Pointer => 1, .Last => 2 }) { i => .PlaceAt(i) }
+        }
+        rule_h(mut v, "r3", true)
+        switch_row(mut v, "auto", "Enter pastes right away", "Off: Enter copies and ⌥Enter pastes", s.settings.auto_paste, .FlipPaste)
+        rule_h(mut v, "r4", true)
+        switch_row(mut v, "login", "Open at login", "", s.login, .FlipLogin)
+    }
+}
+
+/// Turns a pressed key into a shortcut while the recorder listens.
+fn heard(e: ui.InputEvent) -> ui.Reply<Msg> {
+    let mods: u32 = 0
+    if e.mods.cmd { mods |= MOD_CMD }
+    if e.mods.shift { mods |= MOD_SHIFT }
+    if e.mods.opt { mods |= MOD_OPT }
+    if e.mods.ctrl { mods |= MOD_CTRL }
+    match e.kind {
+        .Key { key, .. } => match key {
+            .Char { ch } => match key_code(std.text.from_scalar(std.text.ascii_upper(ch.to_u8()).to_u32())) {
+                .Some(code) => .Send(.Recorded { key: code, mods })
+                .None => .Take
+            }
+            .Space => .Send(.Recorded { key: 49, mods })
+            .Escape => .Send(.Tab(.General))
+            _ => .Take
+        }
+        .Text { .. } => .Take
+        _ => .Pass
+    }
+}
+
+fn storage(s: State, mut v: ui.View<Msg>) {
+    let card = card_style(mut v)
+    let pins = s.pin_count()
+    v.col("size", ui.Box { style: card }) { mut v =>
+        v.row("keep", row_box()) { mut v =>
+            label(mut v, "Keep at most", "Older clips go first. Pins always stay.")
+            stepper(mut v, "${s.settings.history}", .History(-50), .History(50))
+        }
+        rule_h(mut v, "r", true)
+        v.row("now", row_box()) { mut v =>
+            label(mut v, "${s.clips.len()} clips, $pins pinned", "Stored on this Mac only, not encrypted")
+            pill(mut v, "show", "Show folder", false, .Reveal)
+            pill(mut v, "clear", "Clear unpinned", false, .Clear { pinned: false })
+        }
+        rule_h(mut v, "r2", true)
+        v.row("maccy", row_box()) { mut v =>
+            label(mut v, "Import from Maccy", if s.import_note.is_empty() { "Copies its history and pins. macOS asks first." } else { s.import_note })
+            pill(mut v, "go", "Import", true, .Import)
+        }
+    }
+    v.col("kinds", ui.Box { style: card }) { mut v =>
+        for i in 0..KINDS.len() {
+            let k = KINDS[i]
+            if i > 0 { rule_h(mut v, "r${i}", true) }
+            switch_row(mut v, k.label(), k.label(), "", s.settings.records(k), .FlipKind(k))
+        }
+    }
+}
+
+fn appearance(s: State, mut v: ui.View<Msg>) {
+    let card = card_style(mut v)
+    v.col("look", ui.Box { style: card }) { mut v =>
+        v.row("blood", row_box()) { mut v =>
+            label(mut v, "Blood", "How much of it runs over the popup")
+            choices(mut v, "pick", ["Trace", "Flow", "Flood"], s.settings.blood - 1) { i => .Blood(i + 1) }
+        }
+        rule_h(mut v, "r0", true)
+        v.row("tint", row_box()) { mut v =>
+            label(mut v, "Glass darkness", "Lower shows more of what is behind")
+            stepper(mut v, "${s.settings.tint}%", .Tint(-5), .Tint(5))
+        }
+        rule_h(mut v, "r1", true)
+        switch_row(mut v, "grid", "Show the trail as a grid", "⌘G switches it in the popup", s.settings.grid, .Grid)
+        rule_h(mut v, "r2", true)
+        switch_row(mut v, "foot", "Show shortcuts at the bottom", "", s.settings.footer, .FlipFooter)
+    }
+}
+
+fn ignore(s: State, mut v: ui.View<Msg>) {
+    let card = card_style(mut v)
+    let note = ink(mut v, INK_3, 12.0, F_TEXT)
+    let mono = ink(mut v, INK, 12.0, F_CODE)
+    let field = v.style(ui.Style { radius: 7.0, bg: .Some(veil(0.08)), color: .Some(color(INK, 1.0)), font: ui.Font.sized(12.5, F_CODE), pad: ui.Insets.xy(9.0, 5.0) })
+    let (hint, example) = match s.ignore {
+        .Apps => ("Nothing copied in these apps is recorded.", "Bundle ID, like com.apple.Passwords")
+        .Types => ("Copies carrying these clipboard types are skipped.", "Type, like com.example.secret")
+        .Patterns => ("Text matching these patterns is skipped.", "Pattern, like ^sk-[a-z0-9]+$")
+    }
+    choices(mut v, "which", ["Apps", "Types", "Patterns"], match s.ignore { .Apps => 0, .Types => 1, .Patterns => 2 }) { i =>
+        .ShowIgnore(if i == 0 { .Apps } else if i == 1 { .Types } else { .Patterns })
+    }
+    v.text("hint", hint, note)
+    v.row("add", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.field("draft", example, s.draft, ui.FieldSpec { style: field, h: .Fixed(30.0) }) { move t => .Draft(move t) }
+        v.on_key(.Enter, ui.Mods {}, .AddIgnore)
+        pill(mut v, "go", "Add", true, .AddIgnore)
+    }
+    let all = s.ignored()
+    if all.is_empty() { return }
+    v.scroll("all", ui.Box { h: .Fill, style: card }) { mut v =>
+        for i in 0..all.len() {
+            v.row_ix(i, ui.Box { h: .Fixed(36.0), gap: 8.0, align: .Center }) { mut v =>
+                line(mut v, "t", all[i], 17.0, mono)
+                pill(mut v, "x", "Remove", false, .DropIgnore(i))
+            }
+        }
+    }
+}
