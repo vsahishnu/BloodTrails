@@ -9,7 +9,8 @@ pub enum Place { Center, Pointer, Last }
 
 @derive(std.Json, Eq, Show)
 pub struct Settings {
-    pub history: u64 = 500
+    /// How many clips are kept. Pins come on top and are never dropped for it.
+    pub history: u64 = 5000
     pub search: SearchMode = .Fuzzy
     pub place: Place = .Center
     /// Enter pastes and Option+Enter copies, instead of the other way around.

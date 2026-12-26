@@ -14,7 +14,7 @@ test "bad stored values keep the defaults" {
     s.apply("tint", "many")
     s.apply("hot_mods", "0")
     s.apply("nonsense", "1")
-    assert s.history == 500 && s.tint == 50 && s.hot_mods == 3
+    assert s.history == 5000 && s.tint == 50 && s.hot_mods == 3
 }
 
 test "private copies are always skipped" {
