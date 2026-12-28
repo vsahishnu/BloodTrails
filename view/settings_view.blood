@@ -145,11 +145,11 @@ fn storage(s: State, mut v: ui.View<Msg>) {
     v.col("size", ui.Box { style: card }) { mut v =>
         v.row("keep", row_box()) { mut v =>
             label(mut v, "Keep at most", "Older clips go first. Pins always stay.")
-            stepper(mut v, "${s.settings.history}", .History(-50), .History(50))
+            stepper(mut v, "${s.settings.history}", .History(-500), .History(500))
         }
         rule_h(mut v, "r", true)
         v.row("now", row_box()) { mut v =>
-            label(mut v, "${s.clips.len()} clips, $pins pinned", "Stored on this Mac only, not encrypted")
+            label(mut v, "${s.clips.len()} clips, $pins pinned", "Not encrypted, and never sent anywhere")
             pill(mut v, "show", "Show folder", false, .Reveal)
             pill(mut v, "clear", "Clear unpinned", false, .Clear { pinned: false })
         }

@@ -11,7 +11,7 @@ You need Xcode Command Line Tools and Blood 0.0.23 ([install](https://github.com
 ```sh
 bash scripts/package-mac.sh            # builds target/BloodTrails.app
 bash scripts/package-mac.sh --install  # also copies it to /Applications
-bash scripts/restart.sh                # quits any running copy and opens the new build
+bash scripts/restart.sh                # quits it and opens it again; --build updates it first
 ```
 
 BloodTrails lives in the menu bar as a drop. **If you use Maccy, quit it first:** both use ⇧⌘C, and macOS doesn't report the clash. You can change the shortcut in Settings.
@@ -60,6 +60,7 @@ macOS ties Accessibility to the app's signature. The default ad hoc signature ch
 | ↑ ↓ | Moves through the pane |
 | Tab, ⇧Tab | Next and previous tab |
 | ⌥↑ ⌥↓ | Previous and next type |
+| ⌘↑ ⌘↓ | First and last clip |
 | ← → | To the types and back, while the search is empty. In the grid they move between cells |
 | ↵ or click | Copies |
 | ⌥↵ or ⌥click | Pastes |

@@ -16,6 +16,11 @@ pub extern service Mac {
     fn write_put(slot: u64, data: [u8]) = "bt_pb_put"
     fn write_commit() -> i64 = "bt_pb_commit"
     fn thumb_file(path: [u8], max: u64) -> u64 = "bt_thumb_file"
+    fn thumbs_open() -> i32 = "bt_thumbs_open"
+    fn thumbs_forget() = "bt_thumbs_forget"
+    fn thumbs_ask(clip: i64, path: [u8], max: u64) = "bt_thumbs_ask"
+    fn thumbs_next() -> i64 = "bt_thumbs_next"
+    fn thumbs_size() -> u64 = "bt_thumbs_size"
     fn image_size(data: [u8]) -> u64 = "bt_image_size"
     fn ax_trusted() -> i32 = "bt_ax_trusted"
     fn ax_prompt() = "bt_ax_prompt"
@@ -99,4 +104,13 @@ pub fn thumbnail(path: str, max: u64) -> Option<Pixels> needs { Mac } {
     let size = Mac.thumb_file(path, max)
     if size == 0 { return .None }
     .Some(Pixels { rgba: slot_bytes(SLOT_PIXELS), w: size >> 32, h: size & 0xffff_ffff })
+}
+
+/// The next picture finished in the background: its clip, and nothing in place of one that can't be read.
+pub fn next_thumb() -> Option<(i64, Option<Pixels>)> needs { Mac } {
+    let id = Mac.thumbs_next()
+    if id < 0 { return .None }
+    let size = Mac.thumbs_size()
+    if size == 0 { return .Some((id, .None)) }
+    .Some((id, .Some(Pixels { rgba: slot_bytes(SLOT_PIXELS), w: size >> 32, h: size & 0xffff_ffff })))
 }

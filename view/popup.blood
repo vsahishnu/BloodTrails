@@ -100,6 +100,8 @@ fn bind_field_keys(s: State, mut v: ui.View<Msg>) {
     v.on_key(.Down, none, .Move { dx: 0, dy: 1 })
     v.on_key(.PageUp, none, .Move { dx: 0, dy: -7 })
     v.on_key(.PageDown, none, .Move { dx: 0, dy: 7 })
+    v.on_key(.Up, ui.Mods { cmd: true }, .Move { dx: 0, dy: -100_000 })
+    v.on_key(.Down, ui.Mods { cmd: true }, .Move { dx: 0, dy: 100_000 })
     v.on_key(.Tab, none, .ShelfStep(1))
     v.on_key(.Tab, ui.Mods { shift: true }, .ShelfStep(-1))
     v.on_key(.Up, opt, .StepKind(-1))

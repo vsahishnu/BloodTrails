@@ -44,6 +44,8 @@ pub enum Msg {
     Escape
     Tick
     TrayReady
+    /// A picture is ready; the loop collects it.
+    ThumbReady
     Tray(Tray)
     Query(str)
     Move { dx: i64, dy: i64 }
@@ -709,6 +711,7 @@ pub fn update(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         }
         .Tick => s.push(.Poll)
         .TrayReady => s.push(.DrainTray)
+        .ThumbReady => {}
         .Tray(t) => match t {
             .Open => if s.open { s.close() } else { s.push(.Open) }
             .Pause => { s.paused = !s.paused; s.push(.TrayState) }
@@ -843,7 +846,7 @@ pub fn update(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
         }
         .Tab(t) => { s.tab = t; s.recording = false }
         .History(by) => {
-            s.settings.history = clamp_to(s.settings.history, by, 50, 5000)
+            s.settings.history = clamp_to(s.settings.history, by, 500, 5000)
             s.save()
             s.push(.Trim)
         }

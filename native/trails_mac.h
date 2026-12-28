@@ -55,6 +55,14 @@ int64_t bt_pb_commit(void);
 
 // Decode to at most `max` pixels per side into BT_PIXELS. Returns width << 32 | height, 0 on failure.
 uint64_t bt_thumb_file(const uint8_t *path, size_t len, uint64_t max);
+// Pictures scaled down on other threads. The descriptor from `open` becomes readable when one is ready;
+// -1 when there is none. `forget` drops what was asked for and hasn't started.
+int32_t bt_thumbs_open(void);
+void bt_thumbs_forget(void);
+void bt_thumbs_ask(int64_t clip, const uint8_t *path, size_t len, uint64_t max);
+// Collects one: its clip or -1, its pixels in BT_PIXELS and its size as bt_thumb_file returns it.
+int64_t bt_thumbs_next(void);
+uint64_t bt_thumbs_size(void);
 uint64_t bt_image_size(const uint8_t *data, size_t len);
 
 int32_t bt_ax_trusted(void);

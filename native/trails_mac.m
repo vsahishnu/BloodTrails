@@ -233,7 +233,8 @@ int64_t bt_pb_commit(void) {
 
 #pragma mark - Images
 
-static uint64_t pixels_of(CGImageRef img) {
+// The size as width << 32 | height, or 0. Leaves the slots alone, so any thread may call it.
+static uint64_t pixels_of(CGImageRef img, NSData **out) {
     if (!img) return 0;
     size_t w = CGImageGetWidth(img), h = CGImageGetHeight(img);
     if (!w || !h || w > 4096 || h > 4096) return 0;
@@ -251,28 +252,97 @@ static uint64_t pixels_of(CGImageRef img) {
         if (a == 0 || a == 255) continue;
         for (int c = 0; c < 3; c++) p[c] = (uint8_t)MIN(255u, (p[c] * 255u + a / 2) / a);
     }
-    slot_set(BT_PIXELS, buf);
+    *out = buf;
     return ((uint64_t)w << 32) | h;
+}
+
+static uint64_t thumb_of(NSString *path, uint64_t max, NSData **out) {
+    if (!path.length) return 0;
+    CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], NULL);
+    if (!src) return 0;
+    NSDictionary *opts = @{
+        (id)kCGImageSourceCreateThumbnailFromImageAlways : @YES,
+        (id)kCGImageSourceCreateThumbnailWithTransform : @YES,
+        (id)kCGImageSourceThumbnailMaxPixelSize : @(max),
+    };
+    CGImageRef img = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
+    CFRelease(src);
+    uint64_t size = pixels_of(img, out);
+    if (img) CGImageRelease(img);
+    return size;
 }
 
 uint64_t bt_thumb_file(const uint8_t *path, size_t len, uint64_t max) {
     @autoreleasepool {
-        NSString *p = text_of(path, len);
-        if (!p.length) return 0;
-        CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:p], NULL);
-        if (!src) return 0;
-        NSDictionary *opts = @{
-            (id)kCGImageSourceCreateThumbnailFromImageAlways : @YES,
-            (id)kCGImageSourceCreateThumbnailWithTransform : @YES,
-            (id)kCGImageSourceThumbnailMaxPixelSize : @(max),
-        };
-        CGImageRef img = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
-        CFRelease(src);
-        uint64_t size = pixels_of(img);
-        if (img) CGImageRelease(img);
+        NSData *px = nil;
+        uint64_t size = thumb_of(text_of(path, len), max, &px);
+        slot_set(BT_PIXELS, px);
         return size;
     }
 }
+
+#pragma mark - Pictures in the background
+
+static NSOperationQueue *g_work;
+static NSMutableSet<NSNumber *> *g_busy; // started and not collected yet; also the lock
+static NSMutableArray<NSArray *> *g_done; // id, size, pixels
+static int g_work_pipe[2] = {-1, -1};
+static uint64_t g_done_size;
+
+int32_t bt_thumbs_open(void) {
+    if (g_work) return g_work_pipe[0];
+    if (pipe(g_work_pipe) != 0) return -1;
+    for (int i = 0; i < 2; i++) {
+        fcntl(g_work_pipe[i], F_SETFL, O_NONBLOCK);
+        fcntl(g_work_pipe[i], F_SETFD, FD_CLOEXEC);
+    }
+    g_busy = [NSMutableSet new];
+    g_done = [NSMutableArray new];
+    g_work = [NSOperationQueue new];
+    g_work.maxConcurrentOperationCount = 4;
+    g_work.qualityOfService = NSQualityOfServiceUserInitiated;
+    return g_work_pipe[0];
+}
+
+void bt_thumbs_forget(void) { [g_work cancelAllOperations]; }
+
+void bt_thumbs_ask(int64_t clip, const uint8_t *path, size_t len, uint64_t max) {
+    @autoreleasepool {
+        NSString *p = text_of(path, len);
+        NSNumber *key = @(clip);
+        [g_work addOperationWithBlock:^{
+            @synchronized(g_busy) {
+                if ([g_busy containsObject:key]) return;
+                [g_busy addObject:key];
+            }
+            NSData *px = nil;
+            uint64_t size = thumb_of(p, max, &px);
+            @synchronized(g_busy) { [g_done addObject:@[ key, @(size), px ?: NSData.data ]]; }
+            (void)write(g_work_pipe[1], "", 1);
+        }];
+    }
+}
+
+int64_t bt_thumbs_next(void) {
+    @autoreleasepool {
+        if (!g_work) return -1;
+        // Emptied before looking, so a picture finished right after still wakes the loop.
+        uint8_t sink[64];
+        while (read(g_work_pipe[0], sink, sizeof sink) > 0) {}
+        NSArray *hit;
+        @synchronized(g_busy) {
+            hit = g_done.firstObject;
+            if (!hit) return -1;
+            [g_done removeObjectAtIndex:0];
+            [g_busy removeObject:hit[0]];
+        }
+        g_done_size = [hit[1] unsignedLongLongValue];
+        slot_set(BT_PIXELS, hit[2]);
+        return [hit[0] longLongValue];
+    }
+}
+
+uint64_t bt_thumbs_size(void) { return g_done_size; }
 
 uint64_t bt_image_size(const uint8_t *data, size_t len) {
     @autoreleasepool {

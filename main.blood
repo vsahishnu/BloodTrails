@@ -2,7 +2,10 @@
 namespace trails
 
 const THUMB_PX: u64 = 480
-const THUMBS_MAX: u64 = 64
+/// More than the grid can have on screen and `AHEAD` of it, or pictures would push each other out.
+const THUMBS_MAX: u64 = 128
+/// How many rows past the visible ones get their picture ahead of time.
+const AHEAD: u64 = 10
 const PEEK_PX: u64 = 1280
 const PEEK_CHARS: u64 = 20_000
 /// Time for the popup to hand the keyboard back before the paste keystroke arrives.
@@ -17,6 +20,10 @@ struct Host {
     dir: str
     res: str
     tray: i32 = -1
+    /// Readable when a picture is ready.
+    thumbs: i32 = -1
+    /// The clips whose pictures were last asked for.
+    asked: Vec<i64> = []
     /// The clipboard change that was last looked at.
     seen: i64 = 0
     /// Pin letters registered as shortcuts; `.None` while the popup is closed.
@@ -58,7 +65,7 @@ pub fn main() -> u8 {
     }
 }
 
-fn shell(s: State, tray: i32, calm: bool, mut sh: ui.app.Shell<Win, Msg>) {
+fn shell(s: State, tray: i32, thumbs: i32, calm: bool, mut sh: ui.app.Shell<Win, Msg>) {
     sh.window_with(.Popup, "BloodTrails", ui.app.WindowSpec {
         kind: .FloatingPanel { size: ui.app.Size.new(WIN_W, WIN_H), visible: s.open }
         motion: if calm { .Reduced } else { .Full }
@@ -72,6 +79,7 @@ fn shell(s: State, tray: i32, calm: bool, mut sh: ui.app.Shell<Win, Msg>) {
     sh.every("clipboard", std.time.millis(500), .Tick)
     if s.paste_at > 0 { sh.at("paste", s.paste_at, .PasteNow) }
     if tray >= 0 { sh.fd(tray, .TrayReady) }
+    if thumbs >= 0 { sh.fd(thumbs, .ThumbReady) }
 }
 
 fn run(dir: str) needs { ui.WindowHost, Mac, sql.Db, sql.sqlite.Sqlite, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { sql.Error } {
@@ -96,7 +104,7 @@ fn run(dir: str) needs { ui.WindowHost, Mac, sql.Db, sql.sqlite.Sqlite, std.sys.
     for (face, file) in FONTS { r.font(face, "${h.res}/fonts/$file.ttf") }
     while r.next(
         mut s,
-        { s, mut sh => shell(s, h.tray, h.calm, mut sh) },
+        { s, mut sh => shell(s, h.tray, h.thumbs, h.calm, mut sh) },
         { w, s, mut v => match w { .Popup => draw_popup(s, mut v), .Prefs => draw_prefs(s, mut v) } },
         update,
     ) {
@@ -106,10 +114,12 @@ fn run(dir: str) needs { ui.WindowHost, Mac, sql.Db, sql.sqlite.Sqlite, std.sys.
             // Opening a titled window can turn a menu bar app back into one with a Dock icon.
             r.with_window(.Popup) { mut sh => let _ = sh.set_dock_icon_visible(false) }
         }
-        let busy = !s.todo.is_empty()
+        let busy = false
         while !s.todo.is_empty() {
             let todo = std.mem.take(mut s.todo)
             for e in todo {
+                // Looking at the clipboard changes nothing on screen while no window is open.
+                if !(e is .Poll) || s.open || s.prefs { busy = true }
                 if !(e is .Poll | .DrainTray | .TrayState) { h.unsettled = true }
                 try { perform(mut r, mut s, mut h, e)? } catch {
                     std.sys.IoError { .. } => s.notice = "A file in the data folder couldn't be written or removed."
@@ -118,7 +128,9 @@ fn run(dir: str) needs { ui.WindowHost, Mac, sql.Db, sql.sqlite.Sqlite, std.sys.
             }
         }
         arm(mut r, s, mut h)
-        if s.open && load_thumb(mut r, mut s, mut h) || busy {
+        let drawn = take_thumbs(mut r, mut s, mut h)
+        if s.open { ask_thumbs(s, mut h) }
+        if drawn || busy {
             r.invalidate_all()
             r.wake_now()
         }
@@ -147,6 +159,7 @@ fn start(mut r: ui.app.Runner<Win, Msg>, mut s: State, mut h: Host) needs { ui.W
     Mac.inset_glass(LEFT.to_f64(), TOP.to_f64(), RIGHT.to_f64(), BOTTOM.to_f64(), 18.0)
     dress(mut r, mut s, h.res)
     h.tray = Mac.tray_open()
+    h.thumbs = Mac.thumbs_open()
     if !hot { s.hot_failed = true }
     show_tray(s)
     r.wake_now()
@@ -525,37 +538,73 @@ fn has_thumb(s: State, id: i64) -> bool {
     false
 }
 
-/// Loads the first missing picture among the rows on screen. One per frame keeps scrolling smooth.
-fn load_thumb(mut r: ui.app.Runner<Win, Msg>, mut s: State, mut h: Host) -> bool needs { ui.WindowHost, Mac } {
+/// The clips around the ones on screen whose pictures are shown: those in view first, then the ones the
+/// list is likely to reach next.
+fn near(s: State) -> Vec<u64> {
     let at = s.list.shown()
-    for i in at.first..at.end {
+    let rows: Vec<u64> = []
+    for i in at.first..std.num.min(at.end + AHEAD, s.rows.len()) { rows.push(i) }
+    for i in at.first.saturating_sub(AHEAD)..at.first { rows.push(i) }
+    let out: Vec<u64> = []
+    for i in rows {
         let (from, n) = match s.rows[i] {
             .Head(_) => (0u64, 0u64)
             .Item(x) => (x, 1u64)
             .Cells { at: x, n } => (x, n)
         }
         for k in from..from + n {
-            let c: view Clip = s.clips[s.found[k]]
-            let id = c.id
-            if !(c.kind is .Image | .File) || has_thumb(s, id) || h.broken.contains(id) { continue }
-            let path = if c.kind is .Image { image_path(h.dir, c.hash) } else { c.body.split("\n")[0].clone() }
-            let loaded: Option<Thumb> = match thumbnail(path, THUMB_PX) {
-                .Some(px) => upload(mut r, id, px)
-                .None => .None
-            }
-            if loaded is .Some(t) {
-                if s.thumbs.len() >= THUMBS_MAX {
-                    release(mut r, s.thumbs[0].image)
-                    let _ = try s.thumbs.remove(0)
-                }
-                s.thumbs.push(t)
-            } else {
-                h.broken.push(id)
-            }
-            return true
+            let ix = s.found[k]
+            if s.clips[ix].kind is .Image | .File { out.push(ix) }
         }
     }
-    false
+    out
+}
+
+/// Asks for the missing pictures in the background, so scrolling never waits for one. What was asked
+/// for rows that are long gone is dropped.
+fn ask_thumbs(s: State, mut h: Host) needs { Mac } {
+    let want: Vec<u64> = []
+    let ids: Vec<i64> = []
+    for ix in near(s) {
+        let id = s.clips[ix].id
+        if has_thumb(s, id) || h.broken.contains(id) { continue }
+        want.push(ix)
+        ids.push(id)
+    }
+    if ids == h.asked { return }
+    h.asked = move ids
+    Mac.thumbs_forget()
+    for ix in want {
+        let c: view Clip = s.clips[ix]
+        let path = if c.kind is .Image { image_path(h.dir, c.hash) } else { c.body.split("\n")[0].clone() }
+        Mac.thumbs_ask(c.id, path, THUMB_PX)
+    }
+}
+
+/// Takes over the pictures that are ready. Returns whether there were any.
+fn take_thumbs(mut r: ui.app.Runner<Win, Msg>, mut s: State, mut h: Host) -> bool needs { ui.WindowHost, Mac } {
+    let any = false
+    while next_thumb() is .Some(got) {
+        any = true
+        if has_thumb(s, got.0) { continue }
+        let made: Option<Thumb> = match got.1 { .Some(px) => upload(mut r, got.0, px), .None => .None }
+        let .Some(t) = made else { h.broken.push(got.0); continue }
+        if s.thumbs.len() >= THUMBS_MAX { make_room(mut r, mut s) }
+        s.thumbs.push(t)
+    }
+    any
+}
+
+/// Lets go of the oldest picture that isn't near the screen.
+fn make_room(mut r: ui.app.Runner<Win, Msg>, mut s: State) needs { ui.WindowHost } {
+    let keep: Vec<i64> = []
+    for ix in near(s) { keep.push(s.clips[ix].id) }
+    let out: u64 = 0
+    for i in 0..s.thumbs.len() {
+        if !keep.contains(s.thumbs[i].id) { out = i; break }
+    }
+    release(mut r, s.thumbs[out].image)
+    let _ = try s.thumbs.remove(out)
 }
 
 fn load_peek(mut r: ui.app.Runner<Win, Msg>, mut s: State, dir: str, id: i64) needs { ui.WindowHost, Mac, sql.Db } fails { sql.Error } {
