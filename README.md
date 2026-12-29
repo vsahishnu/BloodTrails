@@ -2,13 +2,26 @@
 
 A clipboard manager for macOS, written in [Blood](https://github.com/anomalyco/blood). It remembers what you copy and brings it back from a translucent popup framed in dried blood, with your history, its types and your groups of pins.
 
+![The popup, showing copied links, code, a picture, a color and text](docs/trail.png)
+
+- Keeps text with its formatting, links, code, pictures, files and colors
+- Searches as you type: exact, fuzzy or by pattern
+- Pins in groups, each with a shortcut to paste it
+- List or grid, with previews
+- Settings, groups and pins in one text file you can keep in Git
+- Skips what password managers mark as private, and the apps and patterns you choose
+
+![The Pinned tab, sorted by group](docs/pins.png)
+
 It needs macOS 15 or newer on Apple Silicon.
 
 ## Build and run
 
-You need Xcode Command Line Tools and Blood 0.0.23 ([install](https://github.com/anomalyco/blood#get-started)).
+There is no download yet, so you build it yourself. You need Xcode Command Line Tools and Blood 0.0.23 ([install](https://github.com/anomalyco/blood#get-started)).
 
 ```sh
+git clone https://github.com/vsahishnu/BloodTrails.git
+cd BloodTrails
 bash scripts/package-mac.sh            # builds target/BloodTrails.app
 bash scripts/package-mac.sh --install  # also copies it to /Applications
 bash scripts/restart.sh                # quits it and opens it again; --build updates it first
@@ -127,9 +140,10 @@ blood test && blood check && blood lint
 | `shared.blood` | `config.json`: writing it, and taking over a newer one |
 | `store.blood`, `search.blood`, `classify.blood`, `settings.blood` | History, search, types and preferences |
 | `mac.blood`, `native/` | The bridge to AppKit |
-
 | `scripts/make-art.py` | Paints the frame, veins and backdrop into `assets/art`: `uv run scripts/make-art.py` |
 
-The typeface is [OpenMono](https://github.com/anomalyco/openmono) by Anomaly, the OpenCode team, under the SIL Open Font License in `assets/fonts/OFL.txt`.
-
 Set `BLOODTRAILS_HOME` to run with a separate data folder.
+
+## License
+
+[MIT](LICENSE). The typeface is [OpenMono](https://github.com/anomalyco/openmono) by Anomaly, the OpenCode team, under the [SIL Open Font License](assets/fonts/OFL.txt).
