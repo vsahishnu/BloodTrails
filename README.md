@@ -2,6 +2,8 @@
 
 A clipboard manager for macOS, written in [Blood](https://github.com/anomalyco/blood). It remembers what you copy and brings it back from a translucent popup framed in dried blood, with your history, its types and your groups of pins.
 
+It started as a remake of [Maccy](https://github.com/p0deje/Maccy), the clipboard manager I used before, and grew from there: a roomier popup, pins in groups, and a lot more blood. Coming from Maccy yourself? You can [bring your history along](#bring-your-history-from-maccy).
+
 ![The popup, showing copied links, code, a picture, a color and text](docs/trail.png)
 
 - Keeps text with its formatting, links, code, pictures, files and colors
@@ -146,4 +148,4 @@ Set `BLOODTRAILS_HOME` to run with a separate data folder.
 
 ## License
 
-[MIT](LICENSE). The typeface is [OpenMono](https://github.com/anomalyco/openmono) by Anomaly, the OpenCode team, under the [SIL Open Font License](assets/fonts/OFL.txt).
+[MIT](LICENSE). BloodTrails shares no code with Maccy. The typeface is [OpenMono](https://github.com/anomalyco/openmono) by Anomaly, the OpenCode team, under the [SIL Open Font License](assets/fonts/OFL.txt).
