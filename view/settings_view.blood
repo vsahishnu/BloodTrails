@@ -175,6 +175,8 @@ fn appearance(s: State, mut v: ui.View<Msg>) {
             label(mut v, "Blood", "How much of it runs over the popup")
             choices(mut v, "pick", ["Trace", "Flow", "Flood"], s.settings.blood - 1) { i => .Blood(i + 1) }
         }
+        rule_h(mut v, "r3", true)
+        switch_row(mut v, "splash", "Splash when copying", "Blood bursts over the clip you copy", s.settings.splashes, .FlipSplash)
         rule_h(mut v, "r0", true)
         v.row("tint", row_box()) { mut v =>
             label(mut v, "Black tint", "0% is clear glass, 100% is solid black")

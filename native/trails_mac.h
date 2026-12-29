@@ -37,7 +37,6 @@ uint64_t bt_slot_copy(uint64_t slot, uint8_t *out, size_t cap);
 // 0 ready, 1 another copy is running, -1 the folder is unusable. Fills BT_DIR.
 int32_t bt_init(const uint8_t *dir, size_t len);
 
-int32_t bt_reduce_motion(void);
 // Opens a copied web or mail address, or a file, with its usual app. 0 when it can't.
 int32_t bt_open(const uint8_t *target, size_t len, uint64_t is_file);
 
@@ -86,6 +85,10 @@ void bt_tray_state(uint64_t paused, uint64_t skip, const uint8_t *note, size_t l
 void bt_place(uint64_t mode, double left, double top, double right, double bottom);
 // Moves the popup along with the pointer, from where `first` found the two.
 void bt_drag(uint64_t first);
+// Splashes blood over a point of the popup, given from its top left, or over the pointer. It has a
+// window of its own that takes no input, so the popup can close at once. `level` is 1 to 3.
+void bt_splash_load(void);
+void bt_splash(double x, double y, uint64_t pointer, uint64_t level);
 // Fits the glass to the panel.
 void bt_inset_glass(double left, double top, double right, double bottom, double radius);
 

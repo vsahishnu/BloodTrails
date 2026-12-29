@@ -2,7 +2,6 @@
 /// the main pane.
 namespace trails
 
-const SIDE_W: f32 = 148.0
 /// How strongly the portal shows at each level of blood.
 const PORTAL: [f32; 3] = [0.38, 0.66, 0.95]
 const MID_W: f32 = POPUP_W - SIDE_W - 1.0

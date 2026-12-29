@@ -1,7 +1,7 @@
 namespace trails
 
 test "settings survive a round trip" {
-    let s = Settings { history: 80, search: .Regex, place: .Last, auto_paste: true, tint: 10, hot_key: 11, hot_mods: 12, kinds: 5, ignore_apps: ["a.b", "c.d"], ignore_patterns: ["^x\\d"] }
+    let s = Settings { history: 80, search: .Regex, place: .Last, auto_paste: true, tint: 10, splashes: false, hot_key: 11, hot_mods: 12, kinds: 5, ignore_apps: ["a.b", "c.d"], ignore_patterns: ["^x\\d"] }
     let back = Settings {}
     for p in s.pairs() { back.apply(p.0, p.1) }
     assert back.pairs() == s.pairs()
@@ -14,7 +14,7 @@ test "bad stored values keep the defaults" {
     s.apply("tint", "many")
     s.apply("hot_mods", "0")
     s.apply("nonsense", "1")
-    assert s.history == 5000 && s.tint == 50 && s.hot_mods == 3
+    assert s.history == 5000 && s.splashes && s.tint == 50 && s.hot_mods == 3
 }
 
 test "private copies are always skipped" {

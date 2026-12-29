@@ -428,3 +428,20 @@ test "times read naturally" {
     assert ago(100, 130) == "just now" && ago(0, 120) == "2 min ago" && ago(0, 7300) == "2 h ago"
     assert ago(0, 86400) == "1 day ago" && ago(0, 260000) == "3 days ago"
 }
+
+test "a splash lands on the chosen clip, in the list, in the grid and past its edges" {
+    let s = opened()
+    let first = s.spot(1)
+    let second = s.spot(2)
+    assert first.0 == second.0 && second.1 - first.1 == ITEM_H
+    assert first.1 == TOP + s.head_h() + 7.0 + HEAD_H + ITEM_H / 2.0
+    send(mut s, .Pick { at: 0, alt: false, plain: false })
+    assert s.clicked
+    send(mut s, .Enter { alt: false, plain: false })
+    assert !s.clicked
+    send(mut s, .Grid)
+    assert s.spot(1).1 == s.spot(2).1 && s.spot(1).0 < s.spot(2).0
+    s.list = ui.VList.from(1, 0, [], [], 1.0, 0.0)
+    s.tops = Vec.filled(s.tops.len(), 9000.0)
+    assert s.spot(1).1 < TOP + POPUP_H
+}

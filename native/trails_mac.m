@@ -2,6 +2,7 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <ImageIO/ImageIO.h>
+#import <QuartzCore/QuartzCore.h>
 #include <fcntl.h>
 #include <sqlite3.h>
 #include <sys/file.h>
@@ -99,10 +100,6 @@ int32_t bt_init(const uint8_t *dir, size_t len) {
         slot_text(BT_RES, res);
         return 0;
     }
-}
-
-int32_t bt_reduce_motion(void) {
-    @autoreleasepool { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 1 : 0; }
 }
 
 int32_t bt_open(const uint8_t *target, size_t len, uint64_t is_file) {
@@ -596,6 +593,131 @@ void bt_inset_glass(double left, double top, double right, double bottom, double
         }
         // The blood casts its own shadow; the system's would outline the glass instead.
         win.hasShadow = NO;
+    }
+}
+
+#pragma mark - Splash
+
+static NSArray *g_splats;
+static id g_drop, g_run;
+
+static id splash_art(NSString *name) {
+    NSString *res = [[NSString alloc] initWithData:g_slot[BT_RES] ?: NSData.data encoding:NSUTF8StringEncoding];
+    NSString *path = [NSString stringWithFormat:@"%@/art/%@.png", res, name];
+    CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], NULL);
+    if (!src) return nil;
+    CGImageRef img = CGImageSourceCreateImageAtIndex(src, 0, (__bridge CFDictionaryRef) @{(id)kCGImageSourceShouldCacheImmediately : @YES});
+    CFRelease(src);
+    return CFBridgingRelease(img);
+}
+
+void bt_splash_load(void) {
+    @autoreleasepool {
+        NSMutableArray *all = [NSMutableArray new];
+        for (NSString *name in @[ @"splat1", @"splat2", @"splat3" ]) {
+            id img = splash_art(name);
+            if (img) [all addObject:img];
+        }
+        g_splats = all;
+        g_drop = splash_art(@"drop");
+        g_run = splash_art(@"run");
+    }
+}
+
+static double between(double a, double b) { return a + (b - a) * arc4random_uniform(10001) / 10000.0; }
+
+static CALayer *splash_layer(CALayer *in, id img, double w, double h, CGPoint at) {
+    CALayer *l = [CALayer layer];
+    l.contents = img;
+    l.contentsScale = 2;
+    l.bounds = CGRectMake(0, 0, w, h);
+    l.position = at;
+    [in addSublayer:l];
+    return l;
+}
+
+static void animate(CALayer *l, NSString *key, NSArray *values, NSArray *times, double wait, double seconds) {
+    CAKeyframeAnimation *a = [CAKeyframeAnimation animationWithKeyPath:key];
+    a.values = values;
+    a.keyTimes = times;
+    a.beginTime = [l convertTime:CACurrentMediaTime() fromLayer:nil] + wait;
+    a.duration = seconds;
+    a.calculationMode = kCAAnimationCubic;
+    a.fillMode = kCAFillModeBoth;
+    a.removedOnCompletion = NO;
+    [l addAnimation:a forKey:key];
+}
+
+// The drops fly in arcs and stay where they land until everything fades.
+static void throw_drops(CALayer *in, CGPoint c, double k, int count) {
+    for (int i = 0; i < count; i++) {
+        double angle = (i + between(-0.4, 0.4)) * 2 * M_PI / count, far = between(75, 235) * k;
+        double size = between(0.35, 1.25) * k * (far > 170 * k ? 0.65 : 1);
+        CGPoint end = CGPointMake(c.x + cos(angle) * far, c.y + sin(angle) * far - 34 * k);
+        CGMutablePathRef path = CGPathCreateMutable();
+        CGPathMoveToPoint(path, NULL, c.x + cos(angle) * 14 * k, c.y + sin(angle) * 14 * k);
+        CGPathAddQuadCurveToPoint(path, NULL, c.x + cos(angle) * far * 0.62, c.y + sin(angle) * far * 0.62 + 16 * k, end.x, end.y);
+        CALayer *l = splash_layer(in, g_drop, 34 * size, 16 * size, end);
+        CAKeyframeAnimation *fly = [CAKeyframeAnimation animationWithKeyPath:@"position"];
+        fly.path = path;
+        CGPathRelease(path);
+        fly.rotationMode = kCAAnimationRotateAuto;
+        fly.duration = between(0.24, 0.44);
+        fly.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.12:0.75:0.35:1];
+        fly.fillMode = kCAFillModeBoth;
+        fly.removedOnCompletion = NO;
+        [l addAnimation:fly forKey:@"fly"];
+        // Long while it is fast, round once it has landed.
+        animate(l, @"transform.scale.x", @[ @2.2, @1.4, @0.85 ], @[ @0, @0.5, @1 ], 0, fly.duration);
+    }
+}
+
+void bt_splash(double x, double y, uint64_t pointer, uint64_t level) {
+    @autoreleasepool {
+        NSWindow *from = popup();
+        if (!from || !g_splats.count) return;
+        double k = level <= 1 ? 0.75 : level == 2 ? 1.05 : 1.4, side = 600 * k;
+        NSPoint at = pointer ? NSEvent.mouseLocation : NSMakePoint(NSMinX(from.frame) + x, NSMaxY(from.frame) - y);
+
+        NSPanel *win = [[NSPanel alloc] initWithContentRect:NSMakeRect(at.x - side / 2, at.y - side / 2, side, side)
+                                                  styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                                    backing:NSBackingStoreBuffered
+                                                      defer:NO];
+        win.releasedWhenClosed = NO;
+        win.opaque = NO;
+        win.backgroundColor = NSColor.clearColor;
+        win.hasShadow = NO;
+        win.ignoresMouseEvents = YES;
+        win.hidesOnDeactivate = NO;
+        win.animationBehavior = NSWindowAnimationBehaviorNone;
+        win.level = NSStatusWindowLevel;
+        win.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorTransient;
+        NSView *view = win.contentView;
+        view.layer = [CALayer layer];
+        view.wantsLayer = YES;
+        [win orderFrontRegardless];
+
+        CGPoint c = CGPointMake(side / 2, side / 2);
+        CALayer *all = [CALayer layer];
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        all.frame = CGRectMake(0, 0, side, side);
+        [view.layer addSublayer:all];
+        double life = 0.95;
+        for (int i = 0; i < (int)level + 1; i++) {
+            double size = between(0.55, 1) * k;
+            CALayer *l = splash_layer(all, g_run, 16 * size, 110 * size, CGPointMake(c.x + between(-20, 20) * k, c.y + 4 * k));
+            l.anchorPoint = CGPointMake(0.5, 1);
+            animate(l, @"transform.scale.y", @[ @0.02, @0.7, @1 ], @[ @0, @0.5, @1 ], 0.1, between(0.5, 0.8));
+        }
+        throw_drops(all, c, k, 8 + 9 * (int)level);
+        CALayer *body = splash_layer(all, g_splats[arc4random_uniform((uint32_t)g_splats.count)], 260 * k, 260 * k, c);
+        [body setValue:@(between(-0.5, 0.5)) forKeyPath:@"transform.rotation.z"];
+        animate(body, @"transform.scale", @[ @0.1, @1.14, @0.95, @1 ], @[ @0, @0.42, @0.7, @1 ], 0, 0.26);
+        animate(all, @"opacity", @[ @1, @1, @1, @0 ], @[ @0, @0.2, @0.55, @1 ], 0, life);
+        [CATransaction commit];
+        [CATransaction flush];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((life + 0.03) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [win orderOut:nil]; });
     }
 }
 

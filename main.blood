@@ -34,7 +34,6 @@ struct Host {
     /// `config.json` as it was last read or written, and a newer text that may still be arriving.
     shared: str = ""
     arriving: str = ""
-    calm: bool = false
     prefs_ready: bool = false
     /// Clips whose picture can't be read, so it isn't tried on every frame.
     broken: Vec<i64> = []
@@ -65,15 +64,16 @@ pub fn main() -> u8 {
     }
 }
 
-fn shell(s: State, tray: i32, thumbs: i32, calm: bool, mut sh: ui.app.Shell<Win, Msg>) {
+fn shell(s: State, tray: i32, thumbs: i32, mut sh: ui.app.Shell<Win, Msg>) {
     sh.window_with(.Popup, "BloodTrails", ui.app.WindowSpec {
         kind: .FloatingPanel { size: ui.app.Size.new(WIN_W, WIN_H), visible: s.open }
-        motion: if calm { .Reduced } else { .Full }
+        // The blood is the point of the app, so it moves even where macOS is set to reduce motion.
+        motion: .Full
         capacity: 1024
     })
     sh.on_change { i => if i.focused { .TrayReady } else { .Blurred } }
     if s.prefs {
-        sh.window_with(.Prefs, "BloodTrails Settings", ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size.new(PREFS_W, PREFS_H) }, capacity: 512 })
+        sh.window_with(.Prefs, "BloodTrails Settings", ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size.new(PREFS_W, PREFS_H) }, motion: .Full, capacity: 512 })
         sh.on_close(.ClosePrefs)
     }
     sh.every("clipboard", std.time.millis(500), .Tick)
@@ -87,7 +87,6 @@ fn run(dir: str) needs { ui.WindowHost, Mac, sql.Db, sql.sqlite.Sqlite, std.sys.
     let s = State.new()
     // What is already on the clipboard was copied before BloodTrails was watching.
     let h = Host { dir: dir.clone(), res: slot_text(SLOT_RES), seen: Mac.change_count() }
-    h.calm = Mac.reduce_motion() == 1
     let shared = read_shared(dir)
     if shared.is_empty() || shared_is_ours(shared)? { h.shared = shared } else { let _ = adopt(mut s, mut h, shared)? }
     s.settings = store_settings()?
@@ -104,7 +103,7 @@ fn run(dir: str) needs { ui.WindowHost, Mac, sql.Db, sql.sqlite.Sqlite, std.sys.
     for (face, file) in FONTS { r.font(face, "${h.res}/fonts/$file.ttf") }
     while r.next(
         mut s,
-        { s, mut sh => shell(s, h.tray, h.thumbs, h.calm, mut sh) },
+        { s, mut sh => shell(s, h.tray, h.thumbs, mut sh) },
         { w, s, mut v => match w { .Popup => draw_popup(s, mut v), .Prefs => draw_prefs(s, mut v) } },
         update,
     ) {
@@ -160,6 +159,7 @@ fn start(mut r: ui.app.Runner<Win, Msg>, mut s: State, mut h: Host) needs { ui.W
     dress(mut r, mut s, h.res)
     h.tray = Mac.tray_open()
     h.thumbs = Mac.thumbs_open()
+    Mac.splash_load()
     if !hot { s.hot_failed = true }
     show_tray(s)
     r.wake_now()
@@ -507,6 +507,11 @@ fn use_clip(mut r: ui.app.Runner<Win, Msg>, mut s: State, mut h: Host, id: i64, 
         return
     }
     h.seen = n
+    // Before the clip moves to the top of the list.
+    if how is .Copy && s.settings.splashes {
+        let at = s.spot(id)
+        Mac.splash(at.0.to_f64(), at.1.to_f64(), if s.clicked { 1 } else { 0 }, s.settings.blood)
+    }
     store_touch(id, s.now)?
     s.set_clips(store_list()?)
     if how is .Copy {

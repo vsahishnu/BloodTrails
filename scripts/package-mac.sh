@@ -7,7 +7,7 @@
 #
 # SIGN_ID   Name of a code signing identity in your keychain. Without one the app is signed ad hoc,
 #           and macOS forgets its Accessibility permission each time it is rebuilt.
-# VERSION   Defaults to 0.1.0.
+# VERSION   Defaults to 0.2.0.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -22,7 +22,7 @@ for arg in "$@"; do
 done
 
 blood="$(command -v blood || echo "$HOME/.blood/bin/blood")"
-version="${VERSION:-0.1.0}"
+version="${VERSION:-0.2.0}"
 app="target/BloodTrails.app"
 
 "$blood" build trails.main -o target/trails

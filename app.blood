@@ -104,6 +104,7 @@ pub enum Msg {
     PlaceAt(u64)
     Tint(i64)
     Blood(u64)
+    FlipSplash
     FlipPaste
     FlipFooter
     FlipKind(Kind)
@@ -196,6 +197,7 @@ pub const RIGHT: f32 = 40.0
 pub const BOTTOM: f32 = 64.0
 pub const WIN_W: f32 = POPUP_W + LEFT + RIGHT
 pub const WIN_H: f32 = POPUP_H + TOP + BOTTOM
+pub const SIDE_W: f32 = 148.0
 pub const BAR_H: f32 = 56.0
 pub const FOOT_H: f32 = 36.0
 pub const HEAD_H: f32 = 28.0
@@ -245,6 +247,8 @@ pub struct State {
     /// Counts openings, so each starts the blood afresh.
     pub opens: u64 = 0
     pub running: bool = false
+    /// The last clip was chosen with a click, so its splash belongs under the pointer.
+    pub clicked: bool = false
     pub groups: Vec<Group> = []
     pub shelf: Shelf = .Trail
     /// Where pins go without asking: a group, or 0 for none. It lasts until the popup closes.
@@ -586,7 +590,26 @@ fn State.pinned(s: State, id: i64) -> bool {
 }
 
 fn State.use_at(mut s: State, ix: u64, how: Use) {
+    s.clicked = false
     s.push(.Use { id: s.clips[ix].id, how })
+}
+
+/// The middle of a clip in the list, from the top left of the window. One that is scrolled away
+/// counts as being at the edge it left by.
+pub fn State.spot(s: State, id: i64) -> (f32, f32) {
+    let x = LEFT + (SIDE_W + POPUP_W) / 2.0
+    let top = TOP + s.head_h() + 7.0
+    for i in 0..s.found.len() {
+        if s.clips[s.found[i]].id != id { continue }
+        let r = s.row_of(i)
+        if s.rows[r] is .Cells { at, .. } {
+            let w = (POPUP_W - SIDE_W) / COLS.to_f32()
+            x = LEFT + SIDE_W + w * ((i - at).to_f32() + 0.5)
+        }
+        let y = s.tops[r] + row_h(s.rows[r]) / 2.0 - s.list.offset().to_f32() / 64.0
+        return (x, top + std.num.clamp(y, 0.0, s.list_h()))
+    }
+    (x, top + s.list_h() / 2.0)
 }
 
 /// Enter and click copy, and paste with Option; the setting swaps the two.
@@ -763,6 +786,7 @@ pub fn update(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
                 s.pane = .List
                 s.sel = at
                 s.use_at(s.found[at], use_for(s.settings.auto_paste, alt, plain))
+                s.clicked = true
             }
         }
         .Nth { n, how } => if n < s.found.len() { s.use_at(s.found[n], how) }
@@ -862,6 +886,7 @@ pub fn update(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
             s.save()
         }
         .Blood(level) => { s.settings.blood = level; s.save(); s.push(.Dress) }
+        .FlipSplash => { s.settings.splashes = !s.settings.splashes; s.save() }
         .FlipPaste => { s.settings.auto_paste = !s.settings.auto_paste; s.save() }
         .FlipFooter => { s.settings.footer = !s.settings.footer; s.lay_out(); s.save() }
         .FlipKind(k) => { s.settings.kinds = s.settings.kinds ^ 1u64 << k.tag().to_u64(); s.save() }

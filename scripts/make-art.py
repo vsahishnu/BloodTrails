@@ -320,6 +320,62 @@ def portal():
     save("portal", (np.clip(c, 0, 1), np.clip(alpha, 0, 0.86) * smooth(0.5, -0.5, box(x, y, 0, 0, PANEL_W, PANEL_H, RADIUS))))
 
 
+def splat(n):
+    """Blood that hit a wall: a pool with arms thrown out of it, a bead at the end of most."""
+    global rng
+    rng = np.random.default_rng(4100 + n)
+    h = w = 260 * S
+    x, y = grid(h, w)
+    cx, cy = 130, 130
+    # A pool of a few that ran together, longer one way than the other.
+    lean, wild = rng.uniform(0, np.pi), 1.5 * noise(h, w, 14 * S) + 2.5 * noise(h, w, 34 * S)
+    d = np.hypot(x - cx, y - cy) - 25
+    for _ in range(9):
+        a, far = rng.uniform(0, 2 * np.pi), rng.uniform(16, 38)
+        ox, oy = np.cos(a) * far, np.sin(a) * far * 0.55
+        bx, by = cx + ox * np.cos(lean) - oy * np.sin(lean), cy + ox * np.sin(lean) + oy * np.cos(lean)
+        d = union(d, np.hypot(x - bx, y - by) - rng.uniform(8, 19), 11)
+    d = d - wild
+    for i in range(15):
+        a = rng.uniform(0, 2 * np.pi)
+        reach = 44 + 74 * rng.random() ** 1.5
+        u = (x - cx) * np.cos(a) + (y - cy) * np.sin(a)
+        v = -(x - cx) * np.sin(a) + (y - cy) * np.cos(a)
+        t = np.clip(u / reach, 0, 1)
+        bend = rng.uniform(-5, 5) * t**2
+        arm = np.abs(v - bend) - (rng.uniform(7, 15) * (1 - t) ** 1.9 + rng.uniform(0.5, 1.5) * (1 - 0.5 * t))
+        d = union(d, np.maximum(arm, np.maximum(-u, u - reach)), 8)
+        if rng.random() < 0.6:
+            d = union(d, np.hypot((u - reach) * 0.7, v - bend) - rng.uniform(1.6, 5.2), 3)
+        # What tore off the end of the arm, smaller the farther it got.
+        far = reach
+        for _ in range(rng.integers(0, 4)):
+            far += rng.uniform(6, 13)
+            if far < 124:
+                d = np.minimum(d, np.hypot((u - far) * rng.uniform(0.45, 0.8), v - bend) - rng.uniform(0.7, 2.8))
+    for _ in range(26):
+        a, far = rng.uniform(0, 2 * np.pi), rng.uniform(48, 122)
+        d = np.minimum(d, np.hypot(x - cx - np.cos(a) * far, y - cy - np.sin(a) * far) - rng.uniform(0.5, 2.0))
+    rgb, a = blood(d, 8, np.zeros((h, w)))
+    save(f"splat{n}", over((rgb, a), shadow(a, 3, 0.4)))
+
+
+def drop():
+    """A flying drop, its head to the right."""
+    h, w = 16 * S, 34 * S
+    x, y = grid(h, w)
+    t = np.clip((x - 9) / 15, 0, 1)
+    tail = np.maximum(np.abs(y - 8) - 4.4 * t**1.3 - 0.2, np.maximum(9 - x, x - 24))
+    save("drop", blood(union(tail, np.hypot(x - 24, y - 8) - 5.2, 3), 4, np.zeros((h, w))))
+
+
+def run():
+    """A drip that runs down out of a splat."""
+    h, w = 110 * S, 16 * S
+    x, y = grid(h, w)
+    save("run", blood(drip(np.full((h, w), 99.0), x, y, 8, 0, 98, 4.0), 3.4, np.zeros((h, w))))
+
+
 if __name__ == "__main__":
     want = sys.argv[1:]
     parts = {
@@ -331,6 +387,9 @@ if __name__ == "__main__":
         "side": lambda: smear("side", 160, 31),
         "cell": lambda: smear("cell", 195, 126, True),
         "portal": portal,
+        **{f"splat{n}": lambda n=n: splat(n) for n in (1, 2, 3)},
+        "drop": drop,
+        "run": run,
     }
     for name, make in parts.items():
         if not want or name in want:
