@@ -320,7 +320,7 @@ fn perform(mut r: ui.app.Runner<Win, Msg>, mut s: State, mut h: Host, e: Effect)
         }
         .TrayState => show_tray(s)
         .Paste => { let _ = Mac.paste() }
-        .Login(on) => { let _ = Mac.login_set(if on { 1 } else { 0 }); s.login = Mac.login_get() == 1 }
+        .Login(on) => { s.login_failed = Mac.login_set(if on { 1 } else { 0 }) == 0; s.login = Mac.login_get() == 1 }
         .Privacy(page) => {
             if page == 0 { Mac.ax_prompt() }
             Mac.open_privacy(page)

@@ -71,5 +71,7 @@ echo "Built $app"
 if [ "$install" -eq 1 ]; then
   rm -rf /Applications/BloodTrails.app
   cp -R "$app" /Applications/
+  # An ad hoc signature is new each time, and the old permission would sit in the list doing nothing.
+  if [ -z "${SIGN_ID:-}" ]; then tccutil reset Accessibility app.bloodtrails >/dev/null || true; fi
   echo "Installed /Applications/BloodTrails.app"
 fi

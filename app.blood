@@ -275,6 +275,7 @@ pub struct State {
     pub ax: bool = false
     pub access: Access = .Default
     pub login: bool = false
+    pub login_failed: bool = false
     pub tab: PrefTab = .General
     pub recording: bool = false
     pub hot_failed: bool = false

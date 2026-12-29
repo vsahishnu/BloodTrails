@@ -72,6 +72,7 @@ int32_t bt_paste(void);
 void bt_open_privacy(uint64_t page);
 void bt_reveal(const uint8_t *path, size_t len);
 
+// Whether the app opens at login. `set` returns 0 when that could not be changed.
 int32_t bt_login_get(void);
 int32_t bt_login_set(uint64_t on);
 

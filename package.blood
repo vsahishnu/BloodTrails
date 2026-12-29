@@ -17,7 +17,7 @@ Package {
             c_sources: ["native/trails_mac.m"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
             libs: ["sqlite3"]
-            frameworks: ["AppKit", "ApplicationServices", "ImageIO", "ServiceManagement"]
+            frameworks: ["AppKit", "ApplicationServices", "ImageIO"]
         }
     }
 }

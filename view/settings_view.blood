@@ -113,7 +113,7 @@ fn general(s: State, mut v: ui.View<Msg>) {
         rule_h(mut v, "r3", true)
         switch_row(mut v, "auto", "Enter pastes right away", "Off: Enter copies and ⌥Enter pastes", s.settings.auto_paste, .FlipPaste)
         rule_h(mut v, "r4", true)
-        switch_row(mut v, "login", "Open at login", "", s.login, .FlipLogin)
+        switch_row(mut v, "login", "Open at login", if s.login_failed { "That couldn't be changed. Open the app from Applications and try again." } else { "" }, s.login, .FlipLogin)
     }
 }
 

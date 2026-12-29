@@ -41,7 +41,7 @@ To move the popup, drag it by the search bar or any other empty part. To have it
 | Paste from Other Apps: Always Allow | To record what you copy | macOS may ask often, or nothing is recorded |
 | Accessibility | To paste into the app you were in | Choosing a clip copies it, and you press ⌘V |
 
-macOS ties Accessibility to the app's signature. The default ad hoc signature changes with every build, so the permission is lost each time. To keep it, make a certificate once:
+macOS ties Accessibility to the app's signature. The default ad hoc signature changes with every build, so the permission is lost each time, and you allow it again in Settings. To keep it, make a certificate once:
 
 1. Open Keychain Access, then **Keychain Access > Certificate Assistant > Create a Certificate**.
 2. Name it `BloodTrails`, choose **Self Signed Root** and **Code Signing**, and create it.
@@ -105,7 +105,7 @@ The first-run window still opens once on each Mac, because permissions can't be 
 
 Copies that apps mark as private, as password managers do, are never read. Settings > Ignore adds your own apps, clipboard types and patterns.
 
-To uninstall, quit BloodTrails, then delete the app and that folder.
+To uninstall, turn off **Open at login**, quit BloodTrails, then delete the app and that folder.
 
 ## Limits
 

@@ -2,7 +2,6 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <ImageIO/ImageIO.h>
-#import <ServiceManagement/ServiceManagement.h>
 #include <fcntl.h>
 #include <sqlite3.h>
 #include <sys/file.h>
@@ -403,14 +402,37 @@ void bt_reveal(const uint8_t *path, size_t len) {
     }
 }
 
+// A launch agent, not SMAppService: that one ties the app to its signature, and an ad hoc signature
+// changes with every build, after which macOS refuses to register the app again.
+static NSString *agent_path(void) {
+    return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/LaunchAgents/app.bloodtrails.plist"];
+}
+
 int32_t bt_login_get(void) {
-    @autoreleasepool { return SMAppService.mainAppService.status == SMAppServiceStatusEnabled ? 1 : 0; }
+    @autoreleasepool {
+        NSDictionary *agent = [NSDictionary dictionaryWithContentsOfFile:agent_path()];
+        return [agent[@"ProgramArguments"] isEqual:@[ NSBundle.mainBundle.executablePath ?: @"" ]] ? 1 : 0;
+    }
 }
 
 int32_t bt_login_set(uint64_t on) {
     @autoreleasepool {
-        SMAppService *svc = SMAppService.mainAppService;
-        return (on ? [svc registerAndReturnError:nil] : [svc unregisterAndReturnError:nil]) ? 1 : 0;
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSString *path = agent_path();
+        if (!on) return ![fm fileExistsAtPath:path] || [fm removeItemAtPath:path error:nil] ? 1 : 0;
+        // A bare binary finds its art in the folder it is started from, which at login is another one.
+        if (![NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) return 0;
+        NSDictionary *agent = @{
+            @"Label" : @"app.bloodtrails",
+            @"ProgramArguments" : @[ NSBundle.mainBundle.executablePath ],
+            @"AssociatedBundleIdentifiers" : @"app.bloodtrails",
+            @"LimitLoadToSessionType" : @"Aqua",
+            @"ProcessType" : @"Interactive",
+            @"RunAtLoad" : @YES,
+        };
+        [fm createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        NSData *data = [NSPropertyListSerialization dataWithPropertyList:agent format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
+        return [data writeToFile:path atomically:YES] ? 1 : 0;
     }
 }
 
