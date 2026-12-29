@@ -3,6 +3,7 @@
 #
 #   scripts/package-mac.sh              build and sign
 #   scripts/package-mac.sh --install    also copy it to /Applications
+#   scripts/package-mac.sh --zip        also pack it for a release, with its checksum
 #
 # SIGN_ID   Name of a code signing identity in your keychain. Without one the app is signed ad hoc,
 #           and macOS forgets its Accessibility permission each time it is rebuilt.
@@ -11,9 +12,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 install=0
+zip=0
 for arg in "$@"; do
   case "$arg" in
     --install) install=1 ;;
+    --zip) zip=1 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
 done
@@ -67,6 +70,15 @@ else
 fi
 codesign --verify --deep --strict "$app"
 echo "Built $app"
+
+if [ "$zip" -eq 1 ]; then
+  name="BloodTrails-$version-arm64.zip"
+  rm -f "target/$name" "target/$name.sha256"
+  # Unlike zip, ditto keeps what the signature covers.
+  ditto -c -k --keepParent "$app" "target/$name"
+  (cd target && shasum -a 256 "$name" > "$name.sha256")
+  echo "Packed target/$name"
+fi
 
 if [ "$install" -eq 1 ]; then
   rm -rf /Applications/BloodTrails.app

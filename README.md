@@ -17,19 +17,30 @@ It started as a remake of [Maccy](https://github.com/p0deje/Maccy), the clipboar
 
 It needs macOS 15 or newer on Apple Silicon.
 
-## Build and run
+## Install
 
-There is no download yet, so you build it yourself. You need Xcode Command Line Tools and Blood 0.0.23 ([install](https://github.com/anomalyco/blood#get-started)).
+1. Download `BloodTrails-<version>-arm64.zip` from the [latest release](https://github.com/vsahishnu/BloodTrails/releases/latest) and unzip it.
+2. Move `BloodTrails.app` to your Applications folder and open it. macOS blocks it, because the app isn't signed with a paid Apple developer account.
+3. Open **System Settings > Privacy & Security**, scroll down and click **Open Anyway** next to BloodTrails. You do this once for each version you download.
+
+If you'd rather not trust a download, build it yourself.
+
+To check a download, put the `.sha256` file from the release beside the zip and run `shasum -a 256 -c BloodTrails-*.sha256` there.
+
+BloodTrails lives in the menu bar as a drop. **If you use Maccy, quit it first:** both use ⇧⌘C, and macOS doesn't report the clash. You can change the shortcut in Settings.
+
+## Build it yourself
+
+You need Xcode Command Line Tools and Blood 0.0.23 ([install](https://github.com/anomalyco/blood#get-started)).
 
 ```sh
 git clone https://github.com/vsahishnu/BloodTrails.git
 cd BloodTrails
 bash scripts/package-mac.sh            # builds target/BloodTrails.app
 bash scripts/package-mac.sh --install  # also copies it to /Applications
+bash scripts/package-mac.sh --zip      # also packs it for a release
 bash scripts/restart.sh                # quits it and opens it again; --build updates it first
 ```
-
-BloodTrails lives in the menu bar as a drop. **If you use Maccy, quit it first:** both use ⇧⌘C, and macOS doesn't report the clash. You can change the shortcut in Settings.
 
 ## Bring your history from Maccy
 
