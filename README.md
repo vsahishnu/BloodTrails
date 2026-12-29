@@ -10,7 +10,7 @@ It started as a remake of [Maccy](https://github.com/p0deje/Maccy), the clipboar
 - Searches as you type: exact, fuzzy or by pattern
 - Pins in groups, each with a shortcut to paste it
 - List or grid, with previews
-- A splash of blood over what you copy
+- A splash of blood over what you copy or paste
 - Settings, groups and pins in one text file you can keep in Git
 - Skips what password managers mark as private, and the apps and patterns you choose
 
@@ -72,13 +72,13 @@ macOS ties Accessibility to the app's signature. The default ad hoc signature ch
 
 1. Open Keychain Access, then **Keychain Access > Certificate Assistant > Create a Certificate**.
 2. Name it `BloodTrails`, choose **Self Signed Root** and **Code Signing**, and create it.
-3. Build with `SIGN_ID=BloodTrails bash scripts/package-mac.sh`.
+3. Build as usual. The script finds the certificate by its name. macOS asks once whether `codesign` may use it: enter your password and choose **Always Allow**.
 
 ## How bloody
 
 **Settings > Appearance > Blood** has three levels: Trace, Flow and Flood. **Black tint** below it sets how much of the desktop shows through: 0% is clear glass, 100% is solid black.
 
-Copying a clip splashes blood over it, more of it at each level. The popup closes at once and the splash takes no clicks, so it never keeps you waiting. **Splash when copying** turns it off.
+Copying or pasting a clip splashes blood over it, more of it at each level. The popup closes at once and the splash takes no clicks, so it never keeps you waiting. **Splash** below the levels turns it off.
 
 BloodTrails animates even while macOS is set to reduce motion.
 

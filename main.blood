@@ -507,23 +507,23 @@ fn use_clip(mut r: ui.app.Runner<Win, Msg>, mut s: State, mut h: Host, id: i64, 
         return
     }
     h.seen = n
-    // Before the clip moves to the top of the list.
-    if how is .Copy && s.settings.splashes {
+    // Without the permission to paste, the popup stays open to say so.
+    if !(how is .Copy) { s.ax = Mac.ax_trusted() == 1 }
+    let closes = how is .Copy || s.ax
+    if closes {
+        // Before the clip moves to the top of the list.
         let at = s.spot(id)
-        Mac.splash(at.0.to_f64(), at.1.to_f64(), if s.clicked { 1 } else { 0 }, s.settings.blood)
+        if s.clicked { Mac.catch_click() }
+        if s.settings.splashes { Mac.splash(at.0.to_f64(), at.1.to_f64(), if s.clicked { 1 } else { 0 }, s.settings.blood) }
     }
     store_touch(id, s.now)?
     s.set_clips(store_list()?)
-    if how is .Copy {
-        let _ = r.send(mut s, .Popup, .Blurred, update)
-        return
-    }
-    s.ax = Mac.ax_trusted() == 1
-    if !s.ax {
+    if !closes {
         s.notice = "Copied. To paste directly, allow BloodTrails under Accessibility in Settings (⌘,)."
         return
     }
     let _ = r.send(mut s, .Popup, .Blurred, update)
+    if how is .Copy { return }
     s.paste_at = r.now_ns() + PASTE_DELAY_NS
 }
 

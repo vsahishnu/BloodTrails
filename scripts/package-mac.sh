@@ -5,9 +5,10 @@
 #   scripts/package-mac.sh --install    also copy it to /Applications
 #   scripts/package-mac.sh --zip        also pack it for a release, with its checksum
 #
-# SIGN_ID   Name of a code signing identity in your keychain. Without one the app is signed ad hoc,
+# SIGN_ID   Name of a code signing identity in your keychain. Defaults to one called BloodTrails if
+#           there is one (README.md shows how to make it). Without one the app is signed ad hoc,
 #           and macOS forgets its Accessibility permission each time it is rebuilt.
-# VERSION   Defaults to 0.2.0.
+# VERSION   Defaults to 0.2.1.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -22,7 +23,7 @@ for arg in "$@"; do
 done
 
 blood="$(command -v blood || echo "$HOME/.blood/bin/blood")"
-version="${VERSION:-0.2.0}"
+version="${VERSION:-0.2.1}"
 app="target/BloodTrails.app"
 
 "$blood" build trails.main -o target/trails
@@ -62,6 +63,9 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 plutil -lint -s "$app/Contents/Info.plist"
 
+if [ -z "${SIGN_ID:-}" ] && security find-identity -p codesigning | grep '"BloodTrails"' >/dev/null; then
+  SIGN_ID=BloodTrails
+fi
 if [ -n "${SIGN_ID:-}" ]; then
   codesign --force --sign "$SIGN_ID" "$app"
 else
@@ -81,9 +85,21 @@ if [ "$zip" -eq 1 ]; then
 fi
 
 if [ "$install" -eq 1 ]; then
-  rm -rf /Applications/BloodTrails.app
-  cp -R "$app" /Applications/
-  # An ad hoc signature is new each time, and the old permission would sit in the list doing nothing.
-  if [ -z "${SIGN_ID:-}" ]; then tccutil reset Accessibility app.bloodtrails >/dev/null || true; fi
+  # What is inside is replaced, not the folder: only an administrator may remove that from Applications.
+  installed=/Applications/BloodTrails.app
+  mkdir -p "$installed"
+  if [ ! -w "$installed" ]; then
+    echo "$installed belongs to another user. Nothing was installed." >&2
+    exit 1
+  fi
+  before="$(codesign -d -r- "$installed" 2>/dev/null || true)"
+  rm -rf "$installed/Contents"
+  ditto "$app" "$installed"
+  codesign --verify --deep --strict "$installed"
+  # macOS knows the app by this. When it changes, the old permission would sit in the list doing nothing.
+  if [ "$before" != "$(codesign -d -r- "$installed" 2>/dev/null)" ]; then
+    tccutil reset Accessibility app.bloodtrails >/dev/null || true
+    echo "Allow pasting again in the app's settings: its signature changed."
+  fi
   echo "Installed /Applications/BloodTrails.app"
 fi

@@ -589,7 +589,10 @@ fn State.pinned(s: State, id: i64) -> bool {
     false
 }
 
+/// Uses a clip once. The second half of a double click can still arrive after the first has done so.
 fn State.use_at(mut s: State, ix: u64, how: Use) {
+    if !s.open { return }
+    for e in s.todo { if e is .Use { .. } { return } }
     s.clicked = false
     s.push(.Use { id: s.clips[ix].id, how })
 }

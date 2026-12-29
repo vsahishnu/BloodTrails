@@ -672,6 +672,38 @@ static void throw_drops(CALayer *in, CGPoint c, double k, int count) {
     }
 }
 
+// A window that never takes the keyboard from the app in front.
+static NSPanel *overlay(NSPoint at, double side) {
+    NSPanel *win = [[NSPanel alloc] initWithContentRect:NSMakeRect(at.x - side / 2, at.y - side / 2, side, side)
+                                              styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                                backing:NSBackingStoreBuffered
+                                                  defer:NO];
+    win.releasedWhenClosed = NO;
+    win.opaque = NO;
+    win.backgroundColor = NSColor.clearColor;
+    win.hasShadow = NO;
+    win.hidesOnDeactivate = NO;
+    win.animationBehavior = NSWindowAnimationBehaviorNone;
+    win.level = NSStatusWindowLevel;
+    win.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorTransient;
+    return win;
+}
+
+static void hide_after(NSWindow *win, double seconds) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [win orderOut:nil]; });
+}
+
+void bt_catch_click(void) {
+    @autoreleasepool {
+        NSPanel *win = overlay(NSEvent.mouseLocation, 32);
+        // Clicks fall through a window that is fully clear.
+        win.backgroundColor = [NSColor colorWithWhite:0 alpha:0.01];
+        win.ignoresMouseEvents = NO;
+        [win orderFrontRegardless];
+        hide_after(win, 0.4);
+    }
+}
+
 void bt_splash(double x, double y, uint64_t pointer, uint64_t level) {
     @autoreleasepool {
         NSWindow *from = popup();
@@ -679,19 +711,8 @@ void bt_splash(double x, double y, uint64_t pointer, uint64_t level) {
         double k = level <= 1 ? 0.75 : level == 2 ? 1.05 : 1.4, side = 600 * k;
         NSPoint at = pointer ? NSEvent.mouseLocation : NSMakePoint(NSMinX(from.frame) + x, NSMaxY(from.frame) - y);
 
-        NSPanel *win = [[NSPanel alloc] initWithContentRect:NSMakeRect(at.x - side / 2, at.y - side / 2, side, side)
-                                                  styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
-                                                    backing:NSBackingStoreBuffered
-                                                      defer:NO];
-        win.releasedWhenClosed = NO;
-        win.opaque = NO;
-        win.backgroundColor = NSColor.clearColor;
-        win.hasShadow = NO;
+        NSPanel *win = overlay(at, side);
         win.ignoresMouseEvents = YES;
-        win.hidesOnDeactivate = NO;
-        win.animationBehavior = NSWindowAnimationBehaviorNone;
-        win.level = NSStatusWindowLevel;
-        win.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorTransient;
         NSView *view = win.contentView;
         view.layer = [CALayer layer];
         view.wantsLayer = YES;
@@ -717,7 +738,7 @@ void bt_splash(double x, double y, uint64_t pointer, uint64_t level) {
         animate(all, @"opacity", @[ @1, @1, @1, @0 ], @[ @0, @0.2, @0.55, @1 ], 0, life);
         [CATransaction commit];
         [CATransaction flush];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((life + 0.03) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [win orderOut:nil]; });
+        hide_after(win, life + 0.03);
     }
 }
 

@@ -250,9 +250,24 @@ test "digits and pin letters pick without moving" {
     let s = opened()
     send(mut s, .Nth { n: 2, how: .Paste })
     send(mut s, .Nth { n: 8, how: .Paste })
+    assert asked(mut s) == [.Use { id: 3, how: .Paste }]
     send(mut s, .PinKey(0))
     send(mut s, .PinKey(20))
-    assert asked(mut s) == [.Use { id: 3, how: .Paste }, .Use { id: 4, how: .Paste }]
+    assert asked(mut s) == [.Use { id: 4, how: .Paste }]
+}
+
+test "a double click uses a clip once, even when its second half comes after the popup closed" {
+    let s = opened()
+    s.settings.auto_paste = true
+    send(mut s, .Pick { at: 1, alt: false, plain: false })
+    send(mut s, .Pick { at: 1, alt: false, plain: false })
+    assert asked(mut s) == [.Use { id: 2, how: .Paste }]
+    send(mut s, .Blurred)
+    send(mut s, .Pick { at: 0, alt: false, plain: false })
+    assert asked(mut s).is_empty()
+    send(mut s, .Opened)
+    send(mut s, .Pick { at: 0, alt: false, plain: false })
+    assert asked(mut s) == [.Use { id: 1, how: .Paste }]
 }
 
 test "the pin button pins its own clip, not the selected one, and doesn't use it" {
@@ -436,7 +451,7 @@ test "a splash lands on the chosen clip, in the list, in the grid and past its e
     assert first.0 == second.0 && second.1 - first.1 == ITEM_H
     assert first.1 == TOP + s.head_h() + 7.0 + HEAD_H + ITEM_H / 2.0
     send(mut s, .Pick { at: 0, alt: false, plain: false })
-    assert s.clicked
+    assert s.clicked && asked(mut s).len() == 1
     send(mut s, .Enter { alt: false, plain: false })
     assert !s.clicked
     send(mut s, .Grid)

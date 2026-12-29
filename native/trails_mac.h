@@ -89,6 +89,8 @@ void bt_drag(uint64_t first);
 // window of its own that takes no input, so the popup can close at once. `level` is 1 to 3.
 void bt_splash_load(void);
 void bt_splash(double x, double y, uint64_t pointer, uint64_t level);
+// For a moment, keeps the second half of a double click from reaching the app behind the popup.
+void bt_catch_click(void);
 // Fits the glass to the panel.
 void bt_inset_glass(double left, double top, double right, double bottom, double radius);
 

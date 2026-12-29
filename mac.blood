@@ -35,6 +35,7 @@ pub extern service Mac {
     fn drag(first: u64) = "bt_drag"
     fn splash_load() = "bt_splash_load"
     fn splash(x: f64, y: f64, pointer: u64, level: u64) = "bt_splash"
+    fn catch_click() = "bt_catch_click"
     fn inset_glass(left: f64, top: f64, right: f64, bottom: f64, radius: f64) = "bt_inset_glass"
     fn maccy_open(path: [u8]) -> i64 = "bt_maccy_open"
     fn maccy_next() -> i32 = "bt_maccy_next"

@@ -19,7 +19,7 @@ pub struct Settings {
     pub footer: bool = true
     /// How much blood there is, from 1 to 3.
     pub blood: u64 = 2
-    /// Whether copying a clip splashes blood over it.
+    /// Whether copying or pasting a clip splashes blood over it.
     pub splashes: bool = true
     /// How much black tints the glass, from 0 for the bare glass to 100 for solid black.
     pub tint: u64 = 50
